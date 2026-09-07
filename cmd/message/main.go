@@ -32,7 +32,7 @@ func run(service string) {
 		w.WriteHeader(http.StatusOK)
 	})}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
-	if err := health.Serve(ctx, server); err != nil {
+	if err := health.Run(ctx, server); err != nil {
 		log.Fatal(err)
 	}
 }

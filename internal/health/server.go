@@ -7,8 +7,14 @@ import (
 	"time"
 )
 
-// Serve runs server until ctx is cancelled and waits for graceful shutdown.
-func Serve(ctx context.Context, server *http.Server) error {
+const gracefulShutdownTimeout = 5 * time.Second
+
+// Run runs server until ctx is cancelled and waits for graceful shutdown.
+func Run(ctx context.Context, server *http.Server) error {
+	return run(ctx, server, gracefulShutdownTimeout)
+}
+
+func run(ctx context.Context, server *http.Server, shutdownTimeout time.Duration) error {
 	serveErrs := make(chan error, 1)
 	go func() {
 		serveErrs <- server.ListenAndServe()
@@ -21,15 +27,16 @@ func Serve(ctx context.Context, server *http.Server) error {
 		}
 		return err
 	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
-		if err := server.Shutdown(shutdownCtx); err != nil {
-			return err
+		shutdownErr := server.Shutdown(shutdownCtx)
+		serveErr := <-serveErrs
+		if shutdownErr != nil {
+			return shutdownErr
 		}
-		err := <-serveErrs
-		if errors.Is(err, http.ErrServerClosed) {
+		if errors.Is(serveErr, http.ErrServerClosed) {
 			return nil
 		}
-		return err
+		return serveErr
 	}
 }
