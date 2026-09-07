@@ -8,9 +8,9 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"goim/internal/config"
+	"goim/internal/health"
 )
 
 func main() { run("api") }
@@ -31,14 +31,8 @@ func run(service string) {
 		}
 		w.WriteHeader(http.StatusOK)
 	})}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
-	}()
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := health.Serve(ctx, server); err != nil {
 		log.Fatal(err)
 	}
 }
