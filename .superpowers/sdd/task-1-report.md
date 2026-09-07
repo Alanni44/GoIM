@@ -60,3 +60,29 @@
 - The Go source and Docker build image are aligned to the plan-required 1.26 version.
 - Each command retains its signal-aware root Context, stops accepting work through `http.Server.Shutdown`, bounds shutdown to five seconds, and waits for `ListenAndServe` to return before exiting.
 - The helper's lifecycle behavior was validated test-first. No Task 2 files or contracts were changed.
+
+## P1 review fix: join server goroutine after shutdown error
+
+### Files changed
+
+- `internal/health/server.go`: renamed the lifecycle entrypoint to `Run` and made its cancellation path always read the `ListenAndServe` result after `Shutdown`, returning any shutdown error only after that join completes.
+- `internal/health/server_test.go`: added `TestRunJoinsServeAfterShutdownTimeout`, which holds an active request past a 10 ms shutdown deadline and verifies `run` returns the shutdown timeout only after its serving goroutine has finished.
+- `cmd/api/main.go`, `cmd/gateway/main.go`, `cmd/message/main.go`, `cmd/push/main.go`, `cmd/outbox/main.go`: call `health.Run`.
+
+### Exact commands and output
+
+- RED: `go test ./internal/health -run TestRunJoinsServeAfterShutdownTimeout -v`
+  - Output: `undefined: run`; `FAIL goim/internal/health [build failed]`.
+- Focused GREEN: `gofmt -w internal/health; go test ./internal/health -run 'TestRun(WaitsForCancellationShutdown|JoinsServeAfterShutdownTimeout)' -v`
+  - Output: `=== RUN TestRunJoinsServeAfterShutdownTimeout`; `--- PASS`; `ok goim/internal/health`.
+- Full verification: `go test ./...; go vet ./...; git diff --check; git status --short`
+  - Output: all five command packages compiled; `internal/config`, `internal/health`, and `internal/observability` passed; `go vet` and `git diff --check` emitted no diagnostics.
+
+### Commit
+
+- `c4bae897fb349c21ed65b20a254ceaccdc2211a1` — `fix: join serve goroutine after shutdown error`
+
+### Self-review
+
+- `Run` now waits for `ListenAndServe` in both successful and failed shutdown paths. A shutdown timeout cannot reach command-level `log.Fatal` while the serving goroutine remains unjoined.
+- The regression test exercises a real HTTP server with an active handler, rather than a mock, and verifies the specific timeout path.
