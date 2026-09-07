@@ -1,0 +1,5 @@
+.worktrees/
+.env
+bin/
+coverage.out
+*.test
