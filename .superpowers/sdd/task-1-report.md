@@ -32,3 +32,31 @@
 ## Concerns
 
 - The environment prevents the required race-detector and Docker Compose verification. These should be run on a host with a C compiler and Docker installed before declaring the milestone fully verified.
+
+## Review fix: Go 1.26 and joined graceful shutdown
+
+### Files changed
+
+- `go.mod`: changed the module toolchain directive from Go 1.24 to Go 1.26.
+- `Dockerfile`: changed the build image from `golang:1.24` to `golang:1.26`.
+- `internal/health/server.go`, `internal/health/server_test.go`: added a context-driven server lifecycle helper and focused test. It starts `ListenAndServe`, responds to cancellation with a five-second-bounded `Shutdown`, then waits for the serving result before returning.
+- `cmd/api/main.go`, `cmd/gateway/main.go`, `cmd/message/main.go`, `cmd/push/main.go`, `cmd/outbox/main.go`: each command now calls the joined lifecycle helper; no command owns an unjoined shutdown goroutine.
+
+### Exact commands and output
+
+- RED: `go test ./internal/health -run TestServeWaitsForCancellationShutdown -v`
+  - Output: `undefined: Serve`; `FAIL goim/internal/health [build failed]`.
+- Focused GREEN: `gofmt -w internal/health; go test ./internal/health -run TestServeWaitsForCancellationShutdown -v`
+  - Output: `PASS`; `ok goim/internal/health`.
+- Final: `go version; go test ./...; go vet ./...; git diff --check; git status --short`
+  - Output: `go version go1.26.0 windows/amd64`; every command package reported `[no test files]`; `internal/config`, `internal/health`, and `internal/observability` all reported `ok`; `go vet` and `git diff --check` produced no diagnostics.
+
+### Commit
+
+- `523b5fc15430fe67a642e3fae8f79f61c4b57cc3` — `fix: join service shutdown`
+
+### Self-review
+
+- The Go source and Docker build image are aligned to the plan-required 1.26 version.
+- Each command retains its signal-aware root Context, stops accepting work through `http.Server.Shutdown`, bounds shutdown to five seconds, and waits for `ListenAndServe` to return before exiting.
+- The helper's lifecycle behavior was validated test-first. No Task 2 files or contracts were changed.
