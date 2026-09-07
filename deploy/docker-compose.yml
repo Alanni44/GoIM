@@ -1,0 +1,43 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-goim}
+      MYSQL_USER: ${MYSQL_USER:-goim}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-goim}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-goim-root}
+    ports:
+      - "3306:3306"
+  redis:
+    image: redis:7.4-alpine
+    ports:
+      - "6379:6379"
+  kafka:
+    image: apache/kafka:3.9.0
+    ports:
+      - "9092:9092"
+  api:
+    build: ..
+    command: ["go", "run", "./cmd/api", "-config", "/app/config.yaml"]
+    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+    depends_on: [mysql, redis, kafka]
+  gateway:
+    build: ..
+    command: ["go", "run", "./cmd/gateway", "-config", "/app/config.yaml"]
+    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+    depends_on: [mysql, redis, kafka]
+  message:
+    build: ..
+    command: ["go", "run", "./cmd/message", "-config", "/app/config.yaml"]
+    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+    depends_on: [mysql, redis, kafka]
+  push:
+    build: ..
+    command: ["go", "run", "./cmd/push", "-config", "/app/config.yaml"]
+    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+    depends_on: [mysql, redis, kafka]
+  outbox:
+    build: ..
+    command: ["go", "run", "./cmd/outbox", "-config", "/app/config.yaml"]
+    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+    depends_on: [mysql, redis, kafka]
