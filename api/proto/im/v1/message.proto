@@ -1,0 +1,36 @@
+syntax = "proto3";
+
+package im.v1;
+
+option go_package = "goim/api/proto/im/v1;imv1";
+
+import "google/protobuf/empty.proto";
+
+service MessageService {
+  rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
+}
+
+service GatewayDelivery {
+  rpc DeliverMessage(DeliverMessageRequest) returns (google.protobuf.Empty);
+}
+
+message SendMessageRequest {
+  uint64 sender_id = 1;
+  string client_message_id = 2;
+  uint64 conversation_id = 3;
+  string content = 4;
+}
+
+message SendMessageResponse {
+  uint64 message_id = 1;
+  uint64 sequence = 2;
+  bool duplicate = 3;
+}
+
+message DeliverMessageRequest {
+  uint64 message_id = 1;
+  uint64 conversation_id = 2;
+  uint64 sequence = 3;
+  uint64 sender_id = 4;
+  string content = 5;
+}
