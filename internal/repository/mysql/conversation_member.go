@@ -50,7 +50,7 @@ func (r *ConversationMemberRepository) FindOrCreateDirect(ctx context.Context, d
 	return conversation.Conversation{ID: conversationID, Type: conversation.TypeDirect, DirectKey: directKey}, nil
 }
 
-func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID uint64) (conversation.Conversation, error) {
+func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (conversation.Conversation, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return conversation.Conversation{}, fmt.Errorf("begin group: %w", err)
@@ -65,11 +65,18 @@ func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID 
 		return conversation.Conversation{}, fmt.Errorf("read group ID: %w", err)
 	}
 	conversationID := uint64(id)
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)",
-		conversationID, ownerID, conversation.RoleAdmin,
-	); err != nil {
-		return conversation.Conversation{}, fmt.Errorf("add group owner: %w", err)
+	members := append([]uint64{ownerID}, memberIDs...)
+	for index, memberID := range members {
+		role := conversation.RoleMember
+		if index == 0 {
+			role = conversation.RoleAdmin
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)",
+			conversationID, memberID, role,
+		); err != nil {
+			return conversation.Conversation{}, fmt.Errorf("add group member: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return conversation.Conversation{}, fmt.Errorf("commit group: %w", err)

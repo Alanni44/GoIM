@@ -28,19 +28,14 @@ func (h *groupHandler) create(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
-	group, err := h.service.CreateGroup(r.Context(), userID)
+	group, err := h.service.CreateGroup(r.Context(), userID, request.MemberIDs)
+	if errors.Is(err, conversation.ErrInvalidMember) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
-	}
-	for _, memberID := range request.MemberIDs {
-		if memberID == userID {
-			continue
-		}
-		if err := h.service.AddMember(r.Context(), userID, group.ID, memberID); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
-			return
-		}
 	}
 	writeJSON(w, http.StatusCreated, struct {
 		Conversation publicConversation `json:"conversation"`

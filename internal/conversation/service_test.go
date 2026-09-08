@@ -38,6 +38,46 @@ func TestAddMemberRequiresGroupAdmin(t *testing.T) {
 	}
 }
 
+func TestAddMemberDoesNotRevealWhetherGroupExists(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeGroup}
+	service := NewService(repository)
+
+	for _, conversationID := range []uint64{7, 404} {
+		err := service.AddMember(context.Background(), 99, conversationID, 2)
+		if !errors.Is(err, ErrNotGroupAdmin) {
+			t.Fatalf("AddMember() for conversation %d error = %v, want ErrNotGroupAdmin", conversationID, err)
+		}
+	}
+}
+
+func TestCreateGroupRejectsInvalidMembersBeforePersistence(t *testing.T) {
+	repository := newMemoryRepository()
+	service := NewService(repository)
+
+	_, err := service.CreateGroup(context.Background(), 1, []uint64{2, 0})
+	if !errors.Is(err, ErrInvalidMember) {
+		t.Fatalf("CreateGroup() error = %v, want ErrInvalidMember", err)
+	}
+	if len(repository.conversations) != 0 {
+		t.Fatalf("persisted conversations = %d, want 0", len(repository.conversations))
+	}
+}
+
+func TestCreateGroupRepositoryFailureLeavesNoPartialGroup(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.createGroupErr = errors.New("insert member failed")
+	service := NewService(repository)
+
+	_, err := service.CreateGroup(context.Background(), 1, []uint64{2, 3})
+	if !errors.Is(err, repository.createGroupErr) {
+		t.Fatalf("CreateGroup() error = %v, want repository error", err)
+	}
+	if len(repository.conversations) != 0 {
+		t.Fatalf("persisted conversations = %d, want 0", len(repository.conversations))
+	}
+}
+
 func TestListMessagesRejectsNonMember(t *testing.T) {
 	repository := newMemoryRepository()
 	repository.conversations[7] = Conversation{ID: 7, Type: TypeGroup}
@@ -80,13 +120,14 @@ type memberKey struct {
 }
 
 type memoryRepository struct {
-	conversations map[uint64]Conversation
-	direct        map[string]Conversation
-	members       map[memberKey]Role
-	messages      map[uint64][]Message
-	directKey     string
-	limit         int
-	listCalls     int
+	conversations  map[uint64]Conversation
+	direct         map[string]Conversation
+	members        map[memberKey]Role
+	messages       map[uint64][]Message
+	directKey      string
+	limit          int
+	listCalls      int
+	createGroupErr error
 }
 
 func newMemoryRepository() *memoryRepository {
@@ -110,10 +151,18 @@ func (r *memoryRepository) FindOrCreateDirect(_ context.Context, key string, use
 	return conversation, nil
 }
 
-func (r *memoryRepository) CreateGroup(_ context.Context, ownerID uint64) (Conversation, error) {
+func (r *memoryRepository) CreateGroup(_ context.Context, ownerID uint64, memberIDs []uint64) (Conversation, error) {
+	if r.createGroupErr != nil {
+		return Conversation{}, r.createGroupErr
+	}
 	conversation := Conversation{ID: uint64(len(r.conversations) + 1), Type: TypeGroup}
 	r.conversations[conversation.ID] = conversation
 	r.members[memberKey{conversation.ID, ownerID}] = RoleAdmin
+	for _, memberID := range memberIDs {
+		if memberID != ownerID {
+			r.members[memberKey{conversation.ID, memberID}] = RoleMember
+		}
+	}
 	return conversation, nil
 }
 

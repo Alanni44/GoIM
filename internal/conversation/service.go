@@ -52,7 +52,7 @@ type Message struct {
 // Repository is the persistence contract used by Service.
 type Repository interface {
 	FindOrCreateDirect(ctx context.Context, directKey string, userID, peerID uint64) (Conversation, error)
-	CreateGroup(ctx context.Context, ownerID uint64) (Conversation, error)
+	CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (Conversation, error)
 	Conversation(ctx context.Context, conversationID uint64) (Conversation, error)
 	MemberRole(ctx context.Context, conversationID, userID uint64) (Role, error)
 	AddMember(ctx context.Context, conversationID, userID uint64, role Role) error
@@ -74,33 +74,40 @@ func (s *Service) CreateDirect(ctx context.Context, userID, peerID uint64) (Conv
 	return s.repository.FindOrCreateDirect(ctx, directKey(userID, peerID), userID, peerID)
 }
 
-func (s *Service) CreateGroup(ctx context.Context, ownerID uint64) (Conversation, error) {
+func (s *Service) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (Conversation, error) {
 	if ownerID == 0 {
 		return Conversation{}, ErrInvalidMember
 	}
-	return s.repository.CreateGroup(ctx, ownerID)
+	members, err := groupMembers(ownerID, memberIDs)
+	if err != nil {
+		return Conversation{}, err
+	}
+	return s.repository.CreateGroup(ctx, ownerID, members)
 }
 
 func (s *Service) AddMember(ctx context.Context, actorID, conversationID, userID uint64) error {
 	if actorID == 0 || conversationID == 0 || userID == 0 {
 		return ErrInvalidMember
 	}
-	conversation, err := s.repository.Conversation(ctx, conversationID)
-	if err != nil {
-		return err
-	}
-	if conversation.Type != TypeGroup {
-		return ErrNotGroup
-	}
 	role, err := s.repository.MemberRole(ctx, conversationID, actorID)
 	if err != nil {
-		if errors.Is(err, ErrNotMember) {
+		if errors.Is(err, ErrNotMember) || errors.Is(err, ErrConversationNotFound) {
 			return ErrNotGroupAdmin
 		}
 		return err
 	}
 	if role != RoleAdmin {
 		return ErrNotGroupAdmin
+	}
+	conversation, err := s.repository.Conversation(ctx, conversationID)
+	if err != nil {
+		if errors.Is(err, ErrConversationNotFound) {
+			return ErrNotGroupAdmin
+		}
+		return err
+	}
+	if conversation.Type != TypeGroup {
+		return ErrNotGroup
 	}
 	return s.repository.AddMember(ctx, conversationID, userID, RoleMember)
 }
@@ -136,4 +143,23 @@ func historyLimit(limit int) int {
 		return maxHistoryLimit
 	}
 	return limit
+}
+
+func groupMembers(ownerID uint64, memberIDs []uint64) ([]uint64, error) {
+	members := make([]uint64, 0, len(memberIDs))
+	seen := make(map[uint64]struct{}, len(memberIDs))
+	for _, memberID := range memberIDs {
+		if memberID == 0 {
+			return nil, ErrInvalidMember
+		}
+		if memberID == ownerID {
+			continue
+		}
+		if _, ok := seen[memberID]; ok {
+			continue
+		}
+		seen[memberID] = struct{}{}
+		members = append(members, memberID)
+	}
+	return members, nil
 }
