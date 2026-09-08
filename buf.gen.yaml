@@ -1,10 +1,10 @@
-version: v1
+version: v2
 plugins:
-  - plugin: buf.build/protocolbuffers/go
+  - remote: buf.build/protocolbuffers/go:v1.36.9
     out: api/proto
     opt:
       - paths=source_relative
-  - plugin: buf.build/grpc/go
+  - remote: buf.build/grpc/go:v1.5.1
     out: api/proto
     opt:
       - paths=source_relative

@@ -1,6 +1,5 @@
 .worktrees/
 .env
-.tools/
 bin/
 coverage.out
 *.test
