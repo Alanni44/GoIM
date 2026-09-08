@@ -73,6 +73,13 @@ func (m *Manager) Unregister(userID uint64, connID string) {
 	}
 }
 
+// UnregisterConnection removes conn only if it is still the connection mapped
+// to its ID. Use it for lifecycle cleanup: a stale connection must not remove a
+// newer connection that reuses its ID.
+func (m *Manager) UnregisterConnection(userID uint64, conn *Connection) {
+	m.unregisterIfSame(userID, conn)
+}
+
 // Deliver enqueues a frame for every live connection for userID without waiting
 // for any connection's network writer. A full queue disconnects only that client.
 func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {

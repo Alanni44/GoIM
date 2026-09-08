@@ -92,7 +92,7 @@ func TestStaleDeliveryDoesNotUnregisterReplacementConnection(t *testing.T) {
 		t.Fatalf("Register(replacement) error = %v", err)
 	}
 
-	manager.unregisterIfSame(7, snapshot[0])
+	manager.UnregisterConnection(7, snapshot[0])
 
 	if err := manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
 		t.Fatalf("Deliver() error = %v, want replacement to remain registered", err)
@@ -136,6 +136,61 @@ func TestConnectionRunOwnsOneReaderAndOneWriter(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Run() did not stop after cancellation")
 	}
+	if got := wire.readers(); got != 1 {
+		t.Fatalf("reader goroutines = %d, want 1", got)
+	}
+	if got := wire.writers(); got != 1 {
+		t.Fatalf("writer goroutines = %d, want 1", got)
+	}
+}
+
+func TestConnectionRunConcurrentCallsShareOneLifecycle(t *testing.T) {
+	wire := newTestWire()
+	conn := NewConnection("connection-1", wire, 1, realClock{})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	firstDone := make(chan struct{})
+	go func() {
+		conn.Run(ctx)
+		close(firstDone)
+	}()
+	if !wire.waitForReaders(1, time.Second) {
+		t.Fatal("original reader did not start")
+	}
+	if err := conn.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
+		t.Fatalf("Enqueue() error = %v", err)
+	}
+	if !wire.waitForWriters(1, time.Second) {
+		t.Fatal("original writer did not start")
+	}
+
+	const concurrentCalls = 16
+	start := make(chan struct{})
+	var callers sync.WaitGroup
+	callers.Add(concurrentCalls)
+	for range concurrentCalls {
+		go func() {
+			defer callers.Done()
+			<-start
+			conn.Run(context.Background())
+		}()
+	}
+	close(start)
+
+	select {
+	case <-wire.readStarted:
+		t.Fatal("concurrent Run() call started a second reader")
+	case <-time.After(250 * time.Millisecond):
+	}
+
+	cancel()
+	select {
+	case <-firstDone:
+	case <-time.After(time.Second):
+		t.Fatal("original Run() did not stop after cancellation")
+	}
+	callers.Wait()
 	if got := wire.readers(); got != 1 {
 		t.Fatalf("reader goroutines = %d, want 1", got)
 	}

@@ -58,6 +58,8 @@ type Connection struct {
 	closeOnce        sync.Once
 	done             chan struct{}
 	wireCloseDone    chan struct{}
+	runOnce          sync.Once
+	runDone          chan struct{}
 }
 
 func NewConnection(id string, wire Wire, outboundCapacity int, clock Clock) *Connection {
@@ -87,6 +89,7 @@ func NewConnectionWithOptions(id string, wire Wire, options ConnectionOptions) *
 		onFrame:         options.OnFrame,
 		done:            make(chan struct{}),
 		wireCloseDone:   make(chan struct{}),
+		runDone:         make(chan struct{}),
 	}
 	connection.Touch()
 	return connection
@@ -114,9 +117,18 @@ func (c *Connection) Enqueue(frame ws.MessageFrame) error {
 	}
 }
 
-// Run starts precisely one reader and one writer. It waits for both before
-// returning, and cancellation closes the underlying wire to unblock reads.
+// Run starts precisely one reader and one writer. The first invocation owns
+// the connection lifecycle and its context; concurrent or later invocations
+// wait for that lifecycle to finish without starting additional I/O workers.
 func (c *Connection) Run(ctx context.Context) {
+	c.runOnce.Do(func() {
+		defer close(c.runDone)
+		c.run(ctx)
+	})
+	<-c.runDone
+}
+
+func (c *Connection) run(ctx context.Context) {
 	if c.wire == nil {
 		c.Close(NormalCloseCode, "missing wire")
 		return

@@ -87,7 +87,7 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		_ = websocketConnection.Close()
 		return
 	}
-	defer h.manager.Unregister(userID, connection.ID())
+	defer h.manager.UnregisterConnection(userID, connection)
 
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
