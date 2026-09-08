@@ -56,23 +56,6 @@ func (m *Manager) Register(userID uint64, conn *Connection) error {
 	return nil
 }
 
-func (m *Manager) Unregister(userID uint64, connID string) {
-	if userID == 0 || connID == "" {
-		return
-	}
-	shard := m.shardFor(userID)
-	shard.mu.Lock()
-	defer shard.mu.Unlock()
-	connections := shard.conns[userID]
-	if connections == nil {
-		return
-	}
-	delete(connections, connID)
-	if len(connections) == 0 {
-		delete(shard.conns, userID)
-	}
-}
-
 // UnregisterConnection removes conn only if it is still the connection mapped
 // to its ID. Use it for lifecycle cleanup: a stale connection must not remove a
 // newer connection that reuses its ID.

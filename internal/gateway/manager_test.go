@@ -17,7 +17,7 @@ func TestDeliverAfterUnregisterReturnsNotConnected(t *testing.T) {
 		t.Fatalf("Register() error = %v", err)
 	}
 
-	manager.Unregister(7, conn.ID())
+	manager.UnregisterConnection(7, conn)
 	err := manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1})
 	if !errors.Is(err, ErrNotConnected) {
 		t.Fatalf("Deliver() error = %v, want ErrNotConnected", err)
@@ -79,14 +79,14 @@ func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {
 	}
 }
 
-func TestStaleDeliveryDoesNotUnregisterReplacementConnection(t *testing.T) {
+func TestPublicLifecycleUnregisterDoesNotRemoveReplacementConnection(t *testing.T) {
 	manager := NewManager()
 	oldConnection := NewConnection("connection-1", newTestWire(), 1, realClock{})
 	if err := manager.Register(7, oldConnection); err != nil {
 		t.Fatalf("Register(old) error = %v", err)
 	}
 	snapshot := manager.connectionsFor(7)
-	manager.Unregister(7, oldConnection.ID())
+	manager.UnregisterConnection(7, oldConnection)
 	replacement := NewConnection("connection-1", newTestWire(), 1, realClock{})
 	if err := manager.Register(7, replacement); err != nil {
 		t.Fatalf("Register(replacement) error = %v", err)
