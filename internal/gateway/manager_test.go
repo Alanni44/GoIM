@@ -1,0 +1,253 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"goim/internal/transport/ws"
+)
+
+func TestDeliverAfterUnregisterReturnsNotConnected(t *testing.T) {
+	manager := NewManager()
+	conn := NewConnection("connection-1", newTestWire(), 1, realClock{})
+	if err := manager.Register(7, conn); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+
+	manager.Unregister(7, conn.ID())
+	err := manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1})
+	if !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Deliver() error = %v, want ErrNotConnected", err)
+	}
+}
+
+func TestManagerUsesSixtyFourShards(t *testing.T) {
+	manager := NewManager()
+	if got := len(manager.shards); got != 64 {
+		t.Fatalf("shards = %d, want 64", got)
+	}
+}
+
+func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {
+	manager := NewManager()
+	slowWire := newBlockingCloseWire()
+	fastWire := newTestWire()
+	slow := NewConnection("slow", slowWire, 1, realClock{})
+	fast := NewConnection("fast", fastWire, 2, realClock{})
+	for _, conn := range []*Connection{slow, fast} {
+		if err := manager.Register(7, conn); err != nil {
+			t.Fatalf("Register() error = %v", err)
+		}
+	}
+	if err := slow.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
+		t.Fatalf("slow.Enqueue() error = %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 2}) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Deliver() error = %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Deliver() blocked on a full outbound queue")
+	}
+	if !slowWire.waitForCloseStart(time.Second) {
+		t.Fatal("slow connection close did not start")
+	}
+	close(slowWire.releaseClose)
+	select {
+	case <-slowWire.closed:
+	case <-time.After(time.Second):
+		t.Fatal("slow connection close did not finish")
+	}
+	if !slow.IsClosed() {
+		t.Fatal("slow connection was not closed")
+	}
+	if code := slowWire.closeCode(); code != SlowConsumerCloseCode {
+		t.Fatalf("slow close code = %d, want %d", code, SlowConsumerCloseCode)
+	}
+	if got := SlowConsumerDisconnectsTotal(); got == 0 {
+		t.Fatal("gateway_slow_consumer_disconnects_total was not incremented")
+	}
+	if got := len(fast.outbound); got != 1 {
+		t.Fatalf("fast outbound queue length = %d, want 1", got)
+	}
+}
+
+func TestStaleDeliveryDoesNotUnregisterReplacementConnection(t *testing.T) {
+	manager := NewManager()
+	oldConnection := NewConnection("connection-1", newTestWire(), 1, realClock{})
+	if err := manager.Register(7, oldConnection); err != nil {
+		t.Fatalf("Register(old) error = %v", err)
+	}
+	snapshot := manager.connectionsFor(7)
+	manager.Unregister(7, oldConnection.ID())
+	replacement := NewConnection("connection-1", newTestWire(), 1, realClock{})
+	if err := manager.Register(7, replacement); err != nil {
+		t.Fatalf("Register(replacement) error = %v", err)
+	}
+
+	manager.unregisterIfSame(7, snapshot[0])
+
+	if err := manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
+		t.Fatalf("Deliver() error = %v, want replacement to remain registered", err)
+	}
+}
+
+func TestHeartbeatClosesIdleConnectionWithoutSleeping(t *testing.T) {
+	clock := newFakeClock(time.Unix(0, 0))
+	conn := NewConnection("connection-1", newTestWire(), 1, clock)
+	monitor := NewHeartbeatMonitor(clock, time.Minute)
+
+	clock.Advance(61 * time.Second)
+	monitor.Check(conn)
+
+	if !conn.IsClosed() {
+		t.Fatal("idle connection was not closed")
+	}
+}
+
+func TestConnectionRunOwnsOneReaderAndOneWriter(t *testing.T) {
+	wire := newTestWire()
+	conn := NewConnection("connection-1", wire, 1, realClock{})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		conn.Run(ctx)
+		close(done)
+	}()
+	if !wire.waitForReaders(1, time.Second) {
+		t.Fatal("reader did not start")
+	}
+	if err := conn.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
+		t.Fatalf("Enqueue() error = %v", err)
+	}
+	if !wire.waitForWriters(1, time.Second) {
+		t.Fatal("writer did not start")
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run() did not stop after cancellation")
+	}
+	if got := wire.readers(); got != 1 {
+		t.Fatalf("reader goroutines = %d, want 1", got)
+	}
+	if got := wire.writers(); got != 1 {
+		t.Fatalf("writer goroutines = %d, want 1", got)
+	}
+}
+
+type testWire struct {
+	mu           sync.Mutex
+	readCount    int
+	writeCount   int
+	closeStatus  int
+	readStarted  chan struct{}
+	writeStarted chan struct{}
+	closed       chan struct{}
+}
+
+type blockingCloseWire struct {
+	*testWire
+	closeStarted chan struct{}
+	releaseClose chan struct{}
+	closeOnce    sync.Once
+}
+
+func newBlockingCloseWire() *blockingCloseWire {
+	return &blockingCloseWire{
+		testWire:     newTestWire(),
+		closeStarted: make(chan struct{}),
+		releaseClose: make(chan struct{}),
+	}
+}
+
+func (w *blockingCloseWire) Close(code int, reason string) error {
+	w.closeOnce.Do(func() {
+		close(w.closeStarted)
+		<-w.releaseClose
+		_ = w.testWire.Close(code, reason)
+	})
+	return nil
+}
+
+func (w *blockingCloseWire) waitForCloseStart(timeout time.Duration) bool {
+	select {
+	case <-w.closeStarted:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+func newTestWire() *testWire {
+	return &testWire{readStarted: make(chan struct{}, 4), writeStarted: make(chan struct{}, 4), closed: make(chan struct{})}
+}
+
+func (w *testWire) ReadMessage() ([]byte, error) {
+	w.mu.Lock()
+	w.readCount++
+	w.mu.Unlock()
+	w.readStarted <- struct{}{}
+	<-w.closed
+	return nil, errors.New("closed")
+}
+
+func (w *testWire) WriteMessage([]byte) error {
+	w.mu.Lock()
+	w.writeCount++
+	w.mu.Unlock()
+	w.writeStarted <- struct{}{}
+	<-w.closed
+	return errors.New("closed")
+}
+
+func (w *testWire) Close(code int, _ string) error {
+	w.mu.Lock()
+	w.closeStatus = code
+	w.mu.Unlock()
+	select {
+	case <-w.closed:
+	default:
+		close(w.closed)
+	}
+	return nil
+}
+
+func (w *testWire) closeCode() int { w.mu.Lock(); defer w.mu.Unlock(); return w.closeStatus }
+func (w *testWire) readers() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.readCount }
+func (w *testWire) writers() int   { w.mu.Lock(); defer w.mu.Unlock(); return w.writeCount }
+func (w *testWire) waitForReaders(n int, timeout time.Duration) bool {
+	return w.wait(w.readStarted, n, timeout)
+}
+func (w *testWire) waitForWriters(n int, timeout time.Duration) bool {
+	return w.wait(w.writeStarted, n, timeout)
+}
+func (w *testWire) wait(ch <-chan struct{}, n int, timeout time.Duration) bool {
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	for range n {
+		select {
+		case <-ch:
+		case <-deadline.C:
+			return false
+		}
+	}
+	return true
+}
+
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock(now time.Time) *fakeClock  { return &fakeClock{now: now} }
+func (c *fakeClock) Now() time.Time          { c.mu.Lock(); defer c.mu.Unlock(); return c.now }
+func (c *fakeClock) Advance(d time.Duration) { c.mu.Lock(); c.now = c.now.Add(d); c.mu.Unlock() }

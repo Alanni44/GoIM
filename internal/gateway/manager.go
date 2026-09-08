@@ -1,0 +1,137 @@
+package gateway
+
+import (
+	"errors"
+	"sync"
+	"sync/atomic"
+
+	"goim/internal/transport/ws"
+)
+
+const managerShardCount = 64
+
+var (
+	ErrNotConnected      = errors.New("user is not connected")
+	ErrAlreadyConnected  = errors.New("connection is already registered")
+	ErrInvalidConnection = errors.New("invalid connection")
+
+	slowConsumerDisconnects atomic.Uint64
+)
+
+type shard struct {
+	mu    sync.RWMutex
+	conns map[uint64]map[string]*Connection
+}
+
+// Manager stores live connections. Users are independently locked by one of 64
+// shards, so a hot user cannot serialize delivery for every other connected user.
+type Manager struct {
+	shards [managerShardCount]shard
+}
+
+func NewManager() *Manager {
+	manager := &Manager{}
+	for index := range manager.shards {
+		manager.shards[index].conns = make(map[uint64]map[string]*Connection)
+	}
+	return manager
+}
+
+func (m *Manager) Register(userID uint64, conn *Connection) error {
+	if userID == 0 || conn == nil || conn.ID() == "" {
+		return ErrInvalidConnection
+	}
+	shard := m.shardFor(userID)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	connections := shard.conns[userID]
+	if connections == nil {
+		connections = make(map[string]*Connection)
+		shard.conns[userID] = connections
+	}
+	if _, exists := connections[conn.ID()]; exists {
+		return ErrAlreadyConnected
+	}
+	connections[conn.ID()] = conn
+	return nil
+}
+
+func (m *Manager) Unregister(userID uint64, connID string) {
+	if userID == 0 || connID == "" {
+		return
+	}
+	shard := m.shardFor(userID)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	connections := shard.conns[userID]
+	if connections == nil {
+		return
+	}
+	delete(connections, connID)
+	if len(connections) == 0 {
+		delete(shard.conns, userID)
+	}
+}
+
+// Deliver enqueues a frame for every live connection for userID without waiting
+// for any connection's network writer. A full queue disconnects only that client.
+func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
+	connections := m.connectionsFor(userID)
+	if len(connections) == 0 {
+		return ErrNotConnected
+	}
+	delivered := false
+	for _, conn := range connections {
+		if err := conn.Enqueue(frame); err == nil {
+			delivered = true
+			continue
+		} else if errors.Is(err, ErrSlowConsumer) {
+			slowConsumerDisconnects.Add(1)
+		}
+		m.unregisterIfSame(userID, conn)
+	}
+	if !delivered {
+		return ErrNotConnected
+	}
+	return nil
+}
+
+// unregisterIfSame prevents a stale delivery snapshot from deleting a newer
+// connection that was registered with the same connection ID.
+func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) {
+	if userID == 0 || conn == nil || conn.ID() == "" {
+		return
+	}
+	shard := m.shardFor(userID)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	connections := shard.conns[userID]
+	if connections == nil || connections[conn.ID()] != conn {
+		return
+	}
+	delete(connections, conn.ID())
+	if len(connections) == 0 {
+		delete(shard.conns, userID)
+	}
+}
+
+// SlowConsumerDisconnectsTotal is the gateway_slow_consumer_disconnects_total
+// counter. The Prometheus collector is added in the observability task.
+func SlowConsumerDisconnectsTotal() uint64 { return slowConsumerDisconnects.Load() }
+
+func (m *Manager) shardFor(userID uint64) *shard { return &m.shards[userID%managerShardCount] }
+
+func (m *Manager) connectionsFor(userID uint64) []*Connection {
+	shard := m.shardFor(userID)
+	shard.mu.RLock()
+	defer shard.mu.RUnlock()
+	connections := shard.conns[userID]
+	if len(connections) == 0 {
+		return nil
+	}
+	result := make([]*Connection, 0, len(connections))
+	for _, conn := range connections {
+		result = append(result, conn)
+	}
+	return result
+}
