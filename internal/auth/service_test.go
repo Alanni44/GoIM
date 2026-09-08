@@ -51,6 +51,26 @@ func TestLoginDoesNotRevealWhetherCredentialsAreInvalid(t *testing.T) {
 	}
 }
 
+func TestLoginRunsPasswordComparisonForMissingUser(t *testing.T) {
+	comparer := &recordingPasswordComparer{}
+	service := newService(&memoryUsers{}, NewTokenManager("test-signing-key", time.Hour), comparer)
+
+	_, err := service.Login(context.Background(), "missing@b.test", "wrong password")
+
+	if !errors.Is(err, ErrInvalidCredentials) {
+		t.Fatalf("Login() error = %v, want ErrInvalidCredentials", err)
+	}
+	if comparer.calls != 1 {
+		t.Fatalf("password comparisons = %d, want 1", comparer.calls)
+	}
+	if comparer.hash != dummyPasswordHash {
+		t.Fatalf("comparison hash = %q, want dummy password hash", comparer.hash)
+	}
+	if comparer.password != "wrong password" {
+		t.Fatalf("comparison password = %q, want submitted password", comparer.password)
+	}
+}
+
 func TestRegisterDoesNotExposeStoreErrors(t *testing.T) {
 	users := &memoryUsers{createErr: errors.New("database password leaked")}
 	service := NewService(users, NewTokenManager("test-signing-key", time.Hour))
@@ -75,6 +95,19 @@ type memoryUsers struct {
 	user         User
 	passwordHash string
 	createErr    error
+}
+
+type recordingPasswordComparer struct {
+	calls    int
+	hash     string
+	password string
+}
+
+func (c *recordingPasswordComparer) Matches(hash, password string) bool {
+	c.calls++
+	c.hash = hash
+	c.password = password
+	return false
 }
 
 func (m *memoryUsers) Create(_ context.Context, email, passwordHash, displayName string) (User, error) {

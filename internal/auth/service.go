@@ -27,12 +27,17 @@ type UserStore interface {
 }
 
 type Service struct {
-	users  UserStore
-	tokens *TokenManager
+	users     UserStore
+	tokens    *TokenManager
+	passwords passwordComparer
 }
 
 func NewService(users UserStore, tokens *TokenManager) *Service {
-	return &Service{users: users, tokens: tokens}
+	return newService(users, tokens, bcryptPasswordComparer{})
+}
+
+func newService(users UserStore, tokens *TokenManager, passwords passwordComparer) *Service {
+	return &Service{users: users, tokens: tokens, passwords: passwords}
 }
 
 func (s *Service) Register(ctx context.Context, email, password, displayName string) (User, error) {
@@ -58,7 +63,11 @@ func (s *Service) Register(ctx context.Context, email, password, displayName str
 
 func (s *Service) Login(ctx context.Context, email, password string) (string, error) {
 	user, err := s.users.FindByEmail(ctx, strings.TrimSpace(email))
-	if err != nil || !passwordMatches(user.PasswordHash, password) {
+	if err != nil {
+		_ = s.passwords.Matches(dummyPasswordHash, password)
+		return "", ErrInvalidCredentials
+	}
+	if !s.passwords.Matches(user.PasswordHash, password) {
 		return "", ErrInvalidCredentials
 	}
 	token, err := s.tokens.Issue(user.ID)
