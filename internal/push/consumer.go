@@ -3,8 +3,8 @@ package push
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"github.com/segmentio/kafka-go"
+	"time"
 )
 
 type ConsumerRecord struct {
@@ -27,28 +27,58 @@ func (r *KafkaReader) Commit(ctx context.Context, record ConsumerRecord) error {
 }
 
 type Consumer struct {
-	reader  Reader
-	service *Service
+	reader     Reader
+	service    *Service
+	retryDelay time.Duration
 }
 
 func NewConsumer(reader Reader, service *Service) *Consumer {
-	return &Consumer{reader: reader, service: service}
+	return &Consumer{reader: reader, service: service, retryDelay: time.Second}
 }
 func (c *Consumer) Run(ctx context.Context) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		record, err := c.reader.Fetch(ctx)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := c.waitForRetry(ctx); err != nil {
+				return err
+			}
+			continue
 		}
-		var event MessageCreated
-		if err := json.Unmarshal(record.Value, &event); err != nil {
-			return fmt.Errorf("decode message-created event: %w", err)
+		for {
+			var event MessageCreated
+			err := json.Unmarshal(record.Value, &event)
+			if err == nil {
+				err = c.service.Handle(ctx, event)
+			}
+			if err == nil {
+				err = c.reader.Commit(ctx, record)
+			}
+			if err == nil {
+				break
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if err := c.waitForRetry(ctx); err != nil {
+				return err
+			}
 		}
-		if err := c.service.Handle(ctx, event); err != nil {
-			return err
-		}
-		if err := c.reader.Commit(ctx, record); err != nil {
-			return fmt.Errorf("commit message-created event: %w", err)
-		}
+	}
+}
+
+func (c *Consumer) waitForRetry(ctx context.Context) error {
+	timer := time.NewTimer(c.retryDelay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
