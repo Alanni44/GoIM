@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -10,10 +11,81 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"google.golang.org/grpc"
 
+	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
 	transportws "goim/internal/transport/ws"
 )
+
+func TestSendFrameWritesACKFromMessageService(t *testing.T) {
+	manager := NewManager()
+	tokens := auth.NewTokenManager("test-secret", time.Hour)
+	token, err := tokens.Issue(7)
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+	messages := &fakeMessageClient{response: &imv1.SendMessageResponse{MessageId: 101, Sequence: 7}}
+	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{
+		CheckOrigin:   func(*http.Request) bool { return true },
+		MessageClient: messages,
+	}))
+	defer server.Close()
+
+	conn := dialGateway(t, server.URL, token)
+	defer conn.Close()
+	if err := conn.WriteJSON(transportws.Frame{Type: transportws.TypeSend, ClientMessageID: "c-1", ConversationID: 9, Content: "hi"}); err != nil {
+		t.Fatalf("WriteJSON() error = %v", err)
+	}
+	var frame transportws.MessageFrame
+	if err := conn.ReadJSON(&frame); err != nil {
+		t.Fatalf("ReadJSON() error = %v", err)
+	}
+	if frame.Type != transportws.TypeACK || frame.ClientMessageID != "c-1" || frame.MessageID != 101 || frame.Sequence != 7 {
+		t.Fatalf("frame = %#v, want ACK c-1 101 7", frame)
+	}
+	request := messages.request
+	if request == nil || request.GetSenderId() != 7 || request.GetClientMessageId() != "c-1" || request.GetConversationId() != 9 || request.GetContent() != "hi" {
+		t.Fatalf("SendMessage() request = %#v", request)
+	}
+}
+
+func TestSendFrameWritesRetryableErrorWhenMessageServiceFails(t *testing.T) {
+	tokens := auth.NewTokenManager("test-secret", time.Hour)
+	token, err := tokens.Issue(7)
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+	server := httptest.NewServer(NewHandler(NewManager(), tokens, HandlerOptions{
+		CheckOrigin:   func(*http.Request) bool { return true },
+		MessageClient: &fakeMessageClient{err: context.DeadlineExceeded},
+	}))
+	defer server.Close()
+
+	conn := dialGateway(t, server.URL, token)
+	defer conn.Close()
+	if err := conn.WriteJSON(transportws.Frame{Type: transportws.TypeSend, ClientMessageID: "c-1", ConversationID: 9, Content: "hi"}); err != nil {
+		t.Fatalf("WriteJSON() error = %v", err)
+	}
+	var frame transportws.MessageFrame
+	if err := conn.ReadJSON(&frame); err != nil {
+		t.Fatalf("ReadJSON() error = %v", err)
+	}
+	if frame.Type != transportws.TypeError || !frame.Retryable || frame.ClientMessageID != "c-1" {
+		t.Fatalf("frame = %#v, want retryable ERROR for c-1", frame)
+	}
+}
+
+type fakeMessageClient struct {
+	response *imv1.SendMessageResponse
+	err      error
+	request  *imv1.SendMessageRequest
+}
+
+func (f *fakeMessageClient) SendMessage(_ context.Context, request *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
+	f.request = request
+	return f.response, f.err
+}
 
 func TestHandlerAuthenticatesUpgradeAndDeliversMessage(t *testing.T) {
 	manager := NewManager()

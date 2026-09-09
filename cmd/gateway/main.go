@@ -8,9 +8,16 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"github.com/redis/go-redis/v9"
+
+	"goim/internal/auth"
 	"goim/internal/config"
+	"goim/internal/gateway"
 	"goim/internal/health"
+	"goim/internal/message"
+	"goim/internal/presence"
 )
 
 func main() { run("gateway") }
@@ -24,12 +31,36 @@ func run(service string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	messageConnection, messageClient, err := message.DialMessageService(ctx, c.Gateway.GRPCAddr)
+	if err != nil {
+		log.Fatalf("connect message service: %v", err)
+	}
+	defer messageConnection.Close()
+	redisAddress := os.Getenv("GOIM_REDIS_ADDR")
+	if redisAddress == "" {
+		redisAddress = "127.0.0.1:6379"
+	}
+	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer redisClient.Close()
+	gatewayID, err := os.Hostname()
+	if err != nil {
+		gatewayID = "gateway"
+	}
+	jwtSecret := os.Getenv("GOIM_JWT_SECRET")
+	if jwtSecret == "" {
+		log.Fatal("GOIM_JWT_SECRET is required")
+	}
+	wsHandler := gateway.NewHandler(gateway.NewManager(), auth.NewTokenManager(jwtSecret, 24*time.Hour), gateway.HandlerOptions{
+		MessageClient: messageClient,
+		Presence:      presence.NewRepository(presence.NewRedisStore(redisClient)),
+		GatewayID:     gatewayID,
+	})
 	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
-			http.NotFound(w, r)
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		wsHandler.ServeHTTP(w, r)
 	})}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	if err := health.Run(ctx, server); err != nil {

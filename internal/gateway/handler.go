@@ -5,19 +5,25 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 
+	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
+	"goim/internal/presence"
+	transportws "goim/internal/transport/ws"
 )
 
 const (
 	defaultOutboundCapacity = 64
 	defaultContentLimit     = 64 * 1024
 	defaultIdleTimeout      = 60 * time.Second
+	defaultMessageTimeout   = 3 * time.Second
+	defaultPresenceTTL      = 30 * time.Second
 )
 
 // HandlerOptions controls per-client resource limits and the heartbeat policy.
@@ -28,6 +34,11 @@ type HandlerOptions struct {
 	HeartbeatInterval time.Duration
 	Clock             Clock
 	CheckOrigin       func(*http.Request) bool
+	MessageClient     imv1.MessageServiceClient
+	MessageTimeout    time.Duration
+	Presence          presence.Repository
+	GatewayID         string
+	PresenceTTL       time.Duration
 }
 
 // NewHandler builds the authenticated WebSocket endpoint. It uses the same
@@ -47,6 +58,12 @@ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOp
 	}
 	if options.Clock == nil {
 		options.Clock = realClock{}
+	}
+	if options.MessageTimeout <= 0 {
+		options.MessageTimeout = defaultMessageTimeout
+	}
+	if options.PresenceTTL <= 0 {
+		options.PresenceTTL = defaultPresenceTTL
 	}
 	return &handler{
 		manager:  manager,
@@ -77,10 +94,14 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		return
 	}
-	connection := NewConnectionWithOptions(newConnectionID(), &gorillaWire{connection: websocketConnection}, ConnectionOptions{
+	var connection *Connection
+	connection = NewConnectionWithOptions(newConnectionID(), &gorillaWire{connection: websocketConnection}, ConnectionOptions{
 		OutboundCapacity: h.options.OutboundCapacity,
 		MaxContentBytes:  h.options.MaxContentBytes,
 		Clock:            h.options.Clock,
+		OnFrame: func(ctx context.Context, frame transportws.Frame) error {
+			return h.handleFrame(ctx, userID, connection, frame)
+		},
 	})
 	if err := h.manager.Register(userID, connection); err != nil {
 		_ = websocketConnection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "gateway registration failed"), time.Now().Add(time.Second))
@@ -91,15 +112,62 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
+	userIDText := strconv.FormatUint(userID, 10)
+	if h.options.Presence != nil {
+		if err := h.options.Presence.Set(ctx, userIDText, h.options.GatewayID, h.options.PresenceTTL); err != nil {
+			connection.Close(NormalCloseCode, "presence registration failed")
+			return
+		}
+		defer func() {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
+			defer cleanupCancel()
+			_ = h.options.Presence.DeleteIfOwned(cleanupCtx, userIDText, h.options.GatewayID)
+		}()
+	}
 	monitorDone := make(chan struct{})
 	monitor := NewHeartbeatMonitor(h.options.Clock, h.options.IdleTimeout)
 	go func() {
 		defer close(monitorDone)
 		monitor.Run(ctx, connection, h.options.HeartbeatInterval)
 	}()
+	presenceDone := make(chan struct{})
+	go func() {
+		defer close(presenceDone)
+		presence.NewHeartbeat(h.options.Presence, userIDText, h.options.GatewayID, h.options.PresenceTTL).Run(ctx)
+	}()
 	connection.Run(ctx)
 	cancel()
 	<-monitorDone
+	<-presenceDone
+}
+
+func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Connection, frame transportws.Frame) error {
+	if frame.Type == transportws.TypePing {
+		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypePong})
+	}
+	if frame.Type != transportws.TypeSend {
+		return nil
+	}
+	if h.options.MessageClient == nil {
+		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
+	}
+	rpcCtx, cancel := context.WithTimeout(ctx, h.options.MessageTimeout)
+	defer cancel()
+	response, err := h.options.MessageClient.SendMessage(rpcCtx, &imv1.SendMessageRequest{
+		SenderId:        userID,
+		ClientMessageId: frame.ClientMessageID,
+		ConversationId:  frame.ConversationID,
+		Content:         frame.Content,
+	})
+	if err != nil {
+		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
+	}
+	return connection.Enqueue(transportws.MessageFrame{
+		Type:            transportws.TypeACK,
+		ClientMessageID: frame.ClientMessageID,
+		MessageID:       response.GetMessageId(),
+		Sequence:        response.GetSequence(),
+	})
 }
 
 func (h *handler) userID(request *http.Request) (uint64, bool) {

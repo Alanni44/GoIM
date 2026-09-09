@@ -10,6 +10,8 @@ const (
 	TypeSync    FrameType = "SYNC"
 	TypePong    FrameType = "PONG"
 	TypeMessage FrameType = "MESSAGE"
+	TypeACK     FrameType = "ACK"
+	TypeError   FrameType = "ERROR"
 )
 
 // Frame is a client-originated JSON frame.
@@ -23,9 +25,11 @@ type Frame struct {
 
 // MessageFrame is a server-originated message delivery frame.
 type MessageFrame struct {
-	Type           FrameType `json:"type"`
-	ConversationID uint64    `json:"conversation_id,omitempty"`
-	MessageID      uint64    `json:"message_id"`
-	Sequence       uint64    `json:"sequence,omitempty"`
-	Content        string    `json:"content,omitempty"`
+	Type            FrameType `json:"type"`
+	ClientMessageID string    `json:"client_message_id,omitempty"`
+	ConversationID  uint64    `json:"conversation_id,omitempty"`
+	MessageID       uint64    `json:"message_id"`
+	Sequence        uint64    `json:"sequence,omitempty"`
+	Content         string    `json:"content,omitempty"`
+	Retryable       bool      `json:"retryable,omitempty"`
 }
