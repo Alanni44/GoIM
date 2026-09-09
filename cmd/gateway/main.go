@@ -45,10 +45,6 @@ func run(service string) {
 	}
 	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
 	defer redisClient.Close()
-	gatewayID, err := os.Hostname()
-	if err != nil {
-		gatewayID = "gateway"
-	}
 	jwtSecret := os.Getenv("GOIM_JWT_SECRET")
 	if jwtSecret == "" {
 		log.Fatal("GOIM_JWT_SECRET is required")
@@ -57,13 +53,19 @@ func run(service string) {
 	wsHandler := gateway.NewHandler(manager, auth.NewTokenManager(jwtSecret, 24*time.Hour), gateway.HandlerOptions{
 		MessageClient: messageClient,
 		Presence:      presence.NewRepository(presence.NewRedisStore(redisClient)),
-		GatewayID:     gatewayID,
+		GatewayID:     c.Gateway.AdvertiseAddr,
 	})
 	listener, err := net.Listen("tcp", c.Gateway.GRPCAddr)
-	if err != nil { log.Fatalf("listen Gateway gRPC: %v", err) }
+	if err != nil {
+		log.Fatalf("listen Gateway gRPC: %v", err)
+	}
 	grpcServer := grpc.NewServer()
 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
-	go func() { if err := grpcServer.Serve(listener); err != nil { log.Printf("Gateway gRPC: %v", err) } }()
+	go func() {
+		if err := grpcServer.Serve(listener); err != nil {
+			log.Printf("Gateway gRPC: %v", err)
+		}
+	}()
 	defer grpcServer.GracefulStop()
 	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" {

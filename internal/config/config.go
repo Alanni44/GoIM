@@ -12,7 +12,8 @@ import (
 type Config struct {
 	HTTPAddr string `yaml:"http_addr"`
 	Gateway  struct {
-		GRPCAddr string `yaml:"grpc_addr"`
+		GRPCAddr      string `yaml:"grpc_addr"`
+		AdvertiseAddr string `yaml:"advertise_addr"`
 	} `yaml:"gateway"`
 	Message struct {
 		GRPCAddr string `yaml:"grpc_addr"`
@@ -32,6 +33,9 @@ func Load(path string) (Config, error) {
 	}
 	if strings.TrimSpace(c.Gateway.GRPCAddr) == "" {
 		return Config{}, fmt.Errorf("gateway.grpc_addr is required")
+	}
+	if strings.TrimSpace(c.Gateway.AdvertiseAddr) == "" {
+		return Config{}, fmt.Errorf("gateway.advertise_addr is required")
 	}
 	if strings.TrimSpace(c.Message.GRPCAddr) == "" {
 		return Config{}, fmt.Errorf("message.grpc_addr is required")

@@ -10,6 +10,25 @@ import (
 	imv1 "goim/api/proto/im/v1"
 )
 
+func TestServiceDecodesPersistedOutboxPayloadIntoDeliveryRequest(t *testing.T) {
+	var event MessageCreated
+	if err := json.Unmarshal([]byte(`{"message_id":11,"conversation_id":9,"sequence":4,"sender_id":1,"content":"hello","recipient_ids":[3]}`), &event); err != nil {
+		t.Fatalf("unmarshal persisted outbox payload: %v", err)
+	}
+	dialer := &fakeDialer{}
+	service := NewService(&fakeRoutes{routes: map[string]string{"3": "gateway.example:9090"}}, dialer, time.Second)
+	if err := service.Handle(context.Background(), event); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	if len(dialer.calls) != 1 {
+		t.Fatalf("DeliverMessage calls = %d, want 1", len(dialer.calls))
+	}
+	request := dialer.calls[0].request
+	if request.GetMessageId() != 11 || request.GetConversationId() != 9 || request.GetSequence() != 4 || request.GetSenderId() != 1 || request.GetRecipientId() != 3 || request.GetContent() != "hello" {
+		t.Fatalf("delivery request = %+v, want decoded persisted fields", request)
+	}
+}
+
 func TestConsumerCommitsOnlyAfterSuccessfulDelivery(t *testing.T) {
 	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}})
 	if err != nil {
