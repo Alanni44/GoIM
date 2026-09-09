@@ -117,7 +117,10 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 		return false
 	}
 	for {
-		gate := m.gateFor(userID)
+		gate := m.existingGateFor(userID)
+		if gate == nil {
+			return false
+		}
 		<-gate.token
 		shard := m.shardFor(userID)
 		shard.mu.Lock()
@@ -169,6 +172,15 @@ func (m *Manager) gateFor(userID uint64) *userGate {
 		shard.gates[userID] = gate
 	}
 	return gate
+}
+
+// existingGateFor returns no gate when this user has no live connection or
+// cleanup generation. Stale unregistration must not allocate a new one.
+func (m *Manager) existingGateFor(userID uint64) *userGate {
+	shard := m.shardFor(userID)
+	shard.mu.RLock()
+	defer shard.mu.RUnlock()
+	return shard.gates[userID]
 }
 
 // releaseFinalGate retires exactly the generation whose final cleanup just
