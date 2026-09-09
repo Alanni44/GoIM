@@ -43,6 +43,7 @@ type ConnectionOptions struct {
 	MaxContentBytes  int
 	Clock            Clock
 	OnFrame          FrameHandler
+	OnUnregistered   func(last bool)
 }
 
 // Connection owns an individual WebSocket's queues and I/O lifetime.
@@ -53,6 +54,7 @@ type Connection struct {
 	clock            Clock
 	maxContentBytes  int
 	onFrame          FrameHandler
+	onUnregistered   func(last bool)
 	lastActiveUnixNs atomic.Int64
 	closed           atomic.Bool
 	closeOnce        sync.Once
@@ -87,12 +89,19 @@ func NewConnectionWithOptions(id string, wire Wire, options ConnectionOptions) *
 		clock:           options.Clock,
 		maxContentBytes: options.MaxContentBytes,
 		onFrame:         options.OnFrame,
+		onUnregistered:  options.OnUnregistered,
 		done:            make(chan struct{}),
 		wireCloseDone:   make(chan struct{}),
 		runDone:         make(chan struct{}),
 	}
 	connection.Touch()
 	return connection
+}
+
+func (c *Connection) unregistered(last bool) {
+	if c.onUnregistered != nil {
+		c.onUnregistered(last)
+	}
 }
 
 func (c *Connection) ID() string            { return c.id }

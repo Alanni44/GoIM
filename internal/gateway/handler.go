@@ -95,6 +95,8 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	var connection *Connection
+	userIDText := strconv.FormatUint(userID, 10)
+	presenceLifecycle := newPresenceLifecycle(h.options.Presence, userIDText, h.options.GatewayID)
 	connection = NewConnectionWithOptions(newConnectionID(), &gorillaWire{connection: websocketConnection}, ConnectionOptions{
 		OutboundCapacity: h.options.OutboundCapacity,
 		MaxContentBytes:  h.options.MaxContentBytes,
@@ -102,30 +104,25 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		OnFrame: func(ctx context.Context, frame transportws.Frame) error {
 			return h.handleFrame(ctx, userID, connection, frame)
 		},
+		OnUnregistered: presenceLifecycle.Cleanup,
 	})
 	if err := h.manager.Register(userID, connection); err != nil {
 		_ = websocketConnection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "gateway registration failed"), time.Now().Add(time.Second))
 		_ = websocketConnection.Close()
 		return
 	}
+	defer h.manager.UnregisterConnection(userID, connection)
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
-	userIDText := strconv.FormatUint(userID, 10)
-	presenceRegistered := false
-	defer func() {
-		if !h.manager.UnregisterConnectionAndIsLast(userID, connection) || !presenceRegistered {
-			return
-		}
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
-		defer cleanupCancel()
-		_ = h.options.Presence.DeleteIfOwned(cleanupCtx, userIDText, h.options.GatewayID)
-	}()
 	if h.options.Presence != nil {
 		if err := h.options.Presence.Set(ctx, userIDText, h.options.GatewayID, h.options.PresenceTTL); err != nil {
+			presenceLifecycle.Complete(false)
 			connection.Close(NormalCloseCode, "presence registration failed")
 			return
 		}
-		presenceRegistered = true
+		presenceLifecycle.Complete(true)
+	} else {
+		presenceLifecycle.Complete(false)
 	}
 	monitorDone := make(chan struct{})
 	monitor := NewHeartbeatMonitor(h.options.Clock, h.options.IdleTimeout)
@@ -142,6 +139,36 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	cancel()
 	<-monitorDone
 	<-presenceDone
+}
+
+type presenceLifecycle struct {
+	repository presence.Repository
+	userID     string
+	gatewayID  string
+	ready      chan struct{}
+	registered bool
+}
+
+func newPresenceLifecycle(repository presence.Repository, userID, gatewayID string) *presenceLifecycle {
+	return &presenceLifecycle{repository: repository, userID: userID, gatewayID: gatewayID, ready: make(chan struct{})}
+}
+
+func (l *presenceLifecycle) Complete(registered bool) {
+	l.registered = registered
+	close(l.ready)
+}
+
+func (l *presenceLifecycle) Cleanup(last bool) {
+	if !last {
+		return
+	}
+	<-l.ready
+	if !l.registered {
+		return
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = l.repository.DeleteIfOwned(cleanupCtx, l.userID, l.gatewayID)
 }
 
 func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Connection, frame transportws.Frame) error {

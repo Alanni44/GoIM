@@ -108,11 +108,15 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 		return false
 	}
 	delete(connections, conn.ID())
+	last := len(connections) == 0
 	if len(connections) == 0 {
 		delete(shard.conns, userID)
-		return true
 	}
-	return false
+	// Invoke cleanup while holding the user shard lock. This prevents a new
+	// local session from registering between the final removal and cleanup,
+	// which would otherwise let an old route deletion remove the new route.
+	conn.unregistered(last)
+	return last
 }
 
 // SlowConsumerDisconnectsTotal is the gateway_slow_consumer_disconnects_total

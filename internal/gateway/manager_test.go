@@ -79,6 +79,43 @@ func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {
 	}
 }
 
+func TestSlowConsumerEvictionCleansPresenceAfterFinalConnection(t *testing.T) {
+	manager := NewManager()
+	observer := &presenceObserver{deleteCalls: make(chan struct{}, 1)}
+	slowWire := newBlockingCloseWire()
+	connection := NewConnectionWithOptions("slow", slowWire, ConnectionOptions{
+		OutboundCapacity: 1,
+		Clock:            realClock{},
+		OnUnregistered: func(last bool) {
+			if last {
+				_ = observer.DeleteIfOwned(context.Background(), "7", "gateway-1")
+			}
+		},
+	})
+	if err := manager.Register(7, connection); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	if err := connection.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
+		t.Fatalf("Enqueue() error = %v", err)
+	}
+
+	err := manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 2})
+	if !errors.Is(err, ErrNotConnected) {
+		t.Fatalf("Deliver() error = %v, want ErrNotConnected", err)
+	}
+	select {
+	case <-observer.deleteCalls:
+	case <-time.After(time.Second):
+		t.Fatal("slow final connection did not clean Presence")
+	}
+	close(slowWire.releaseClose)
+	select {
+	case <-slowWire.closed:
+	case <-time.After(time.Second):
+		t.Fatal("slow connection close did not finish")
+	}
+}
+
 func TestPublicLifecycleUnregisterDoesNotRemoveReplacementConnection(t *testing.T) {
 	manager := NewManager()
 	oldConnection := NewConnection("connection-1", newTestWire(), 1, realClock{})
