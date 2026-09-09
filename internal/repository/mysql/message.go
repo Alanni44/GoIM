@@ -1,0 +1,117 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/go-sql-driver/mysql"
+	"goim/internal/conversation"
+	"goim/internal/message"
+)
+
+// MessageRepository persists one logical send in a single MySQL transaction.
+type MessageRepository struct {
+	db            *sql.DB
+	conversations *ConversationRepository
+}
+
+func NewMessageRepository(db *sql.DB) *MessageRepository {
+	return &MessageRepository{db: db, conversations: NewConversationRepository(db)}
+}
+
+func (r *MessageRepository) Send(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return message.Result{}, fmt.Errorf("begin message transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	var member uint64
+	err = tx.QueryRowContext(ctx, "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?", conversationID, senderID).Scan(&member)
+	if errors.Is(err, sql.ErrNoRows) {
+		return message.Result{}, conversation.ErrNotMember
+	}
+	if err != nil {
+		return message.Result{}, fmt.Errorf("check message membership: %w", err)
+	}
+
+	var existing message.Result
+	err = tx.QueryRowContext(ctx, `SELECT m.id, m.sequence FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ? FOR UPDATE`, senderID, clientID).Scan(&existing.MessageID, &existing.Sequence)
+	if err == nil {
+		existing.Duplicate = true
+		return existing, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return message.Result{}, fmt.Errorf("find message deduplication: %w", err)
+	}
+
+	sequence, err := r.conversations.NextSequence(ctx, tx, conversationID)
+	if err != nil {
+		return message.Result{}, err
+	}
+	messageID, err := reserveMessageID(ctx, tx)
+	if err != nil {
+		return message.Result{}, err
+	}
+	result, err := tx.ExecContext(ctx, "INSERT INTO messages (id, conversation_id, sequence, sender_id, content) VALUES (?, ?, ?, ?, ?)", messageID, conversationID, sequence, senderID, content)
+	if err != nil {
+		return message.Result{}, fmt.Errorf("insert message: %w", err)
+	}
+	if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+		if err != nil {
+			return message.Result{}, fmt.Errorf("read message insert result: %w", err)
+		}
+		return message.Result{}, fmt.Errorf("insert message: affected %d rows", rows)
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO message_deduplications (sender_id, client_message_id, message_id) VALUES (?, ?, ?)", senderID, clientID, messageID); err != nil {
+		var mysqlErr *mysql.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			_ = tx.Rollback()
+			return r.existingResult(ctx, senderID, clientID)
+		}
+		return message.Result{}, fmt.Errorf("insert message deduplication: %w", err)
+	}
+	payload, err := json.Marshal(map[string]any{"message_id": messageID, "conversation_id": conversationID, "sequence": sequence, "sender_id": senderID, "content": content})
+	if err != nil {
+		return message.Result{}, fmt.Errorf("marshal message outbox event: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, "INSERT INTO outbox_events (topic, event_key, payload) VALUES (?, ?, ?)", "im.message.created", fmt.Sprint(conversationID), payload); err != nil {
+		return message.Result{}, fmt.Errorf("insert message outbox event: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return message.Result{}, fmt.Errorf("commit message transaction: %w", err)
+	}
+	return message.Result{MessageID: messageID, Sequence: sequence}, nil
+}
+
+// reserveMessageID allocates a globally unique ID before the messages row is inserted.
+// MySQL keeps AUTO_INCREMENT values unique across all Message Service instances.
+func reserveMessageID(ctx context.Context, tx *sql.Tx) (uint64, error) {
+	result, err := tx.ExecContext(ctx, "INSERT INTO message_id_allocations () VALUES ()")
+	if err != nil {
+		return 0, fmt.Errorf("reserve message id: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return 0, fmt.Errorf("read reserved message id: %w", err)
+	}
+	if id <= 0 {
+		return 0, fmt.Errorf("reserved invalid message id: %d", id)
+	}
+	return uint64(id), nil
+}
+
+func (r *MessageRepository) existingResult(ctx context.Context, senderID uint64, clientID string) (message.Result, error) {
+	var result message.Result
+	err := r.db.QueryRowContext(ctx, `SELECT m.id, m.sequence FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ?`, senderID, clientID).Scan(&result.MessageID, &result.Sequence)
+	if err != nil {
+		return message.Result{}, fmt.Errorf("read raced message deduplication: %w", err)
+	}
+	result.Duplicate = true
+	return result, nil
+}
+
+var _ message.Store = (*MessageRepository)(nil)

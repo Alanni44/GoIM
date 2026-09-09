@@ -76,7 +76,13 @@ func openTestDatabase(t *testing.T) *sql.DB {
 
 func resetSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
-	for _, name := range []string{"000001_initial.down.sql", "000001_initial.up.sql"} {
+	for _, name := range []string{
+		"000003_message_id_allocations.down.sql",
+		"000001_initial.down.sql",
+		"000001_initial.up.sql",
+		"000002_conversation_direct_key.up.sql",
+		"000003_message_id_allocations.up.sql",
+	} {
 		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
