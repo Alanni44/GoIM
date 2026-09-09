@@ -157,6 +157,35 @@ func TestSlowConsumerCleanupDoesNotBlockDeliver(t *testing.T) {
 	close(releaseCleanup)
 }
 
+func TestManagerReclaimsGateAfterFinalCleanup(t *testing.T) {
+	manager := NewManager()
+	cleanupDone := make(chan struct{})
+	connection := NewConnectionWithOptions("connection-1", newTestWire(), ConnectionOptions{
+		OutboundCapacity: 1,
+		Clock:            realClock{},
+		OnUnregistered: func(last bool) {
+			if last {
+				close(cleanupDone)
+			}
+		},
+	})
+	if err := manager.Register(7, connection); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	manager.UnregisterConnection(7, connection)
+	select {
+	case <-cleanupDone:
+	case <-time.After(time.Second):
+		t.Fatal("final cleanup did not finish")
+	}
+	waitFor(t, time.Second, func() bool {
+		shard := manager.shardFor(7)
+		shard.mu.RLock()
+		defer shard.mu.RUnlock()
+		return len(shard.gates) == 0
+	})
+}
+
 func TestPublicLifecycleUnregisterDoesNotRemoveReplacementConnection(t *testing.T) {
 	manager := NewManager()
 	oldConnection := NewConnection("connection-1", newTestWire(), 1, realClock{})
