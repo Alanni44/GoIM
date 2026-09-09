@@ -21,6 +21,7 @@ var (
 type shard struct {
 	mu    sync.RWMutex
 	conns map[uint64]map[string]*Connection
+	gates map[uint64]chan struct{}
 }
 
 // Manager stores live connections. Users are independently locked by one of 64
@@ -33,6 +34,7 @@ func NewManager() *Manager {
 	manager := &Manager{}
 	for index := range manager.shards {
 		manager.shards[index].conns = make(map[uint64]map[string]*Connection)
+		manager.shards[index].gates = make(map[uint64]chan struct{})
 	}
 	return manager
 }
@@ -41,6 +43,9 @@ func (m *Manager) Register(userID uint64, conn *Connection) error {
 	if userID == 0 || conn == nil || conn.ID() == "" {
 		return ErrInvalidConnection
 	}
+	gate := m.gateFor(userID)
+	<-gate
+	defer func() { gate <- struct{}{} }()
 	shard := m.shardFor(userID)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
@@ -100,11 +105,14 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 	if userID == 0 || conn == nil || conn.ID() == "" {
 		return false
 	}
+	gate := m.gateFor(userID)
+	<-gate
 	shard := m.shardFor(userID)
 	shard.mu.Lock()
-	defer shard.mu.Unlock()
 	connections := shard.conns[userID]
 	if connections == nil || connections[conn.ID()] != conn {
+		shard.mu.Unlock()
+		gate <- struct{}{}
 		return false
 	}
 	delete(connections, conn.ID())
@@ -112,10 +120,20 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 	if len(connections) == 0 {
 		delete(shard.conns, userID)
 	}
-	// Invoke cleanup while holding the user shard lock. This prevents a new
-	// local session from registering between the final removal and cleanup,
-	// which would otherwise let an old route deletion remove the new route.
-	conn.unregistered(last)
+	shard.mu.Unlock()
+	if last {
+		// Keep the per-user gate until cleanup completes. Register() acquires the
+		// same gate, so a reconnect cannot publish a new route before this final
+		// connection conditionally deletes its old one. The cleanup itself is off
+		// the delivery path and outside the Manager shard lock.
+		go func() {
+			defer func() { gate <- struct{}{} }()
+			conn.unregistered(true)
+		}()
+		return true
+	}
+	gate <- struct{}{}
+	go conn.unregistered(false)
 	return last
 }
 
@@ -124,6 +142,22 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 func SlowConsumerDisconnectsTotal() uint64 { return slowConsumerDisconnects.Load() }
 
 func (m *Manager) shardFor(userID uint64) *shard { return &m.shards[userID%managerShardCount] }
+
+// gateFor serializes a user's registration with final connection cleanup.
+// Gates are retained per observed user so stale asynchronous cleanup and a
+// reconnect always coordinate through the same token.
+func (m *Manager) gateFor(userID uint64) chan struct{} {
+	shard := m.shardFor(userID)
+	shard.mu.Lock()
+	defer shard.mu.Unlock()
+	gate := shard.gates[userID]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		gate <- struct{}{}
+		shard.gates[userID] = gate
+	}
+	return gate
+}
 
 func (m *Manager) connectionsFor(userID uint64) []*Connection {
 	shard := m.shardFor(userID)

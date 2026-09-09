@@ -116,6 +116,47 @@ func TestSlowConsumerEvictionCleansPresenceAfterFinalConnection(t *testing.T) {
 	}
 }
 
+func TestSlowConsumerCleanupDoesNotBlockDeliver(t *testing.T) {
+	manager := NewManager()
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	connection := NewConnectionWithOptions("slow", newTestWire(), ConnectionOptions{
+		OutboundCapacity: 1,
+		Clock:            realClock{},
+		OnUnregistered: func(last bool) {
+			if !last {
+				return
+			}
+			close(cleanupStarted)
+			<-releaseCleanup
+		},
+	})
+	if err := manager.Register(7, connection); err != nil {
+		t.Fatalf("Register() error = %v", err)
+	}
+	if err := connection.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
+		t.Fatalf("Enqueue() error = %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 2}) }()
+	select {
+	case <-cleanupStarted:
+	case <-time.After(time.Second):
+		t.Fatal("final cleanup did not start")
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrNotConnected) {
+			t.Fatalf("Deliver() error = %v, want ErrNotConnected", err)
+		}
+	case <-time.After(100 * time.Millisecond):
+		close(releaseCleanup)
+		t.Fatal("Deliver() blocked on final connection cleanup")
+	}
+	close(releaseCleanup)
+}
+
 func TestPublicLifecycleUnregisterDoesNotRemoveReplacementConnection(t *testing.T) {
 	manager := NewManager()
 	oldConnection := NewConnection("connection-1", newTestWire(), 1, realClock{})
