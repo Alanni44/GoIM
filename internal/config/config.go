@@ -14,6 +14,9 @@ type Config struct {
 	Gateway  struct {
 		GRPCAddr string `yaml:"grpc_addr"`
 	} `yaml:"gateway"`
+	Message struct {
+		GRPCAddr string `yaml:"grpc_addr"`
+	} `yaml:"message"`
 }
 
 // Load reads and validates configuration from path.
@@ -29,6 +32,9 @@ func Load(path string) (Config, error) {
 	}
 	if strings.TrimSpace(c.Gateway.GRPCAddr) == "" {
 		return Config{}, fmt.Errorf("gateway.grpc_addr is required")
+	}
+	if strings.TrimSpace(c.Message.GRPCAddr) == "" {
+		return Config{}, fmt.Errorf("message.grpc_addr is required")
 	}
 	if strings.TrimSpace(c.HTTPAddr) == "" {
 		return Config{}, fmt.Errorf("http_addr is required")

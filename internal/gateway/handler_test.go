@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,79 @@ import (
 	"goim/internal/auth"
 	transportws "goim/internal/transport/ws"
 )
+
+func TestHandlerDeletesPresenceAfterLastLocalConnectionCloses(t *testing.T) {
+	manager := NewManager()
+	tokens := auth.NewTokenManager("test-secret", time.Hour)
+	token, err := tokens.Issue(7)
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+	presence := &presenceObserver{deleteCalls: make(chan struct{}, 2)}
+	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{
+		CheckOrigin: func(*http.Request) bool { return true },
+		Presence:    presence,
+		GatewayID:   "gateway-1",
+	}))
+	defer server.Close()
+
+	first := dialGateway(t, server.URL, token)
+	second := dialGateway(t, server.URL, token)
+	waitFor(t, time.Second, func() bool { return presence.SetCalls() == 2 })
+	if err := first.Close(); err != nil {
+		t.Fatalf("first.Close() error = %v", err)
+	}
+	select {
+	case <-presence.deleteCalls:
+		t.Fatal("first local connection deleted the shared presence route")
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := second.Close(); err != nil {
+		t.Fatalf("second.Close() error = %v", err)
+	}
+	select {
+	case <-presence.deleteCalls:
+	case <-time.After(time.Second):
+		t.Fatal("last local connection did not delete presence")
+	}
+}
+
+type presenceObserver struct {
+	mu          sync.Mutex
+	setCalls    int
+	deleteCalls chan struct{}
+}
+
+func (p *presenceObserver) Set(context.Context, string, string, time.Duration) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.setCalls++
+	return nil
+}
+
+func (*presenceObserver) Get(context.Context, string) (string, bool, error) { return "", false, nil }
+
+func (p *presenceObserver) DeleteIfOwned(context.Context, string, string) error {
+	p.deleteCalls <- struct{}{}
+	return nil
+}
+
+func (p *presenceObserver) SetCalls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.setCalls
+}
+
+func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !condition() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition was not met before timeout")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
 
 func TestSendFrameWritesACKFromMessageService(t *testing.T) {
 	manager := NewManager()

@@ -31,7 +31,7 @@ func run(service string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	messageConnection, messageClient, err := message.DialMessageService(ctx, c.Gateway.GRPCAddr)
+	messageConnection, messageClient, err := message.DialMessageService(ctx, c.Message.GRPCAddr)
 	if err != nil {
 		log.Fatalf("connect message service: %v", err)
 	}

@@ -108,21 +108,24 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		_ = websocketConnection.Close()
 		return
 	}
-	defer h.manager.UnregisterConnection(userID, connection)
-
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
 	userIDText := strconv.FormatUint(userID, 10)
+	presenceRegistered := false
+	defer func() {
+		if !h.manager.UnregisterConnectionAndIsLast(userID, connection) || !presenceRegistered {
+			return
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
+		defer cleanupCancel()
+		_ = h.options.Presence.DeleteIfOwned(cleanupCtx, userIDText, h.options.GatewayID)
+	}()
 	if h.options.Presence != nil {
 		if err := h.options.Presence.Set(ctx, userIDText, h.options.GatewayID, h.options.PresenceTTL); err != nil {
 			connection.Close(NormalCloseCode, "presence registration failed")
 			return
 		}
-		defer func() {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Second)
-			defer cleanupCancel()
-			_ = h.options.Presence.DeleteIfOwned(cleanupCtx, userIDText, h.options.GatewayID)
-		}()
+		presenceRegistered = true
 	}
 	monitorDone := make(chan struct{})
 	monitor := NewHeartbeatMonitor(h.options.Clock, h.options.IdleTimeout)

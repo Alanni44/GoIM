@@ -1,0 +1,4 @@
+http_addr: ":8080"
+gateway:
+  grpc_addr: ":9090"
+message: {}

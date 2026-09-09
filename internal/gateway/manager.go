@@ -63,6 +63,14 @@ func (m *Manager) UnregisterConnection(userID uint64, conn *Connection) {
 	m.unregisterIfSame(userID, conn)
 }
 
+// UnregisterConnectionAndIsLast removes conn only if it is still registered
+// and reports whether that removal left no local connections for userID.
+// Lifecycle users use this to avoid removing shared user-level state while a
+// second WebSocket for the same user remains routable through this Gateway.
+func (m *Manager) UnregisterConnectionAndIsLast(userID uint64, conn *Connection) bool {
+	return m.unregisterIfSame(userID, conn)
+}
+
 // Deliver enqueues a frame for every live connection for userID without waiting
 // for any connection's network writer. A full queue disconnects only that client.
 func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
@@ -88,21 +96,23 @@ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
 
 // unregisterIfSame prevents a stale delivery snapshot from deleting a newer
 // connection that was registered with the same connection ID.
-func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) {
+func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 	if userID == 0 || conn == nil || conn.ID() == "" {
-		return
+		return false
 	}
 	shard := m.shardFor(userID)
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
 	connections := shard.conns[userID]
 	if connections == nil || connections[conn.ID()] != conn {
-		return
+		return false
 	}
 	delete(connections, conn.ID())
 	if len(connections) == 0 {
 		delete(shard.conns, userID)
+		return true
 	}
+	return false
 }
 
 // SlowConsumerDisconnectsTotal is the gateway_slow_consumer_disconnects_total
