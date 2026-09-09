@@ -30,6 +30,7 @@ type MessageFrame struct {
 	ConversationID  uint64    `json:"conversation_id,omitempty"`
 	MessageID       uint64    `json:"message_id"`
 	Sequence        uint64    `json:"sequence,omitempty"`
+	SenderID        uint64    `json:"sender_id,omitempty"`
 	Content         string    `json:"content,omitempty"`
 	Retryable       bool      `json:"retryable,omitempty"`
 }

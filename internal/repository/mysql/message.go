@@ -74,7 +74,27 @@ func (r *MessageRepository) Send(ctx context.Context, senderID uint64, clientID 
 		}
 		return message.Result{}, fmt.Errorf("insert message deduplication: %w", err)
 	}
-	payload, err := json.Marshal(map[string]any{"message_id": messageID, "conversation_id": conversationID, "sequence": sequence, "sender_id": senderID, "content": content})
+	recipientRows, err := tx.QueryContext(ctx, "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id <> ? ORDER BY user_id", conversationID, senderID)
+	if err != nil {
+		return message.Result{}, fmt.Errorf("list outbox recipients: %w", err)
+	}
+	var recipientIDs []uint64
+	for recipientRows.Next() {
+		var recipientID uint64
+		if err := recipientRows.Scan(&recipientID); err != nil {
+			recipientRows.Close()
+			return message.Result{}, fmt.Errorf("scan outbox recipient: %w", err)
+		}
+		recipientIDs = append(recipientIDs, recipientID)
+	}
+	if err := recipientRows.Err(); err != nil {
+		recipientRows.Close()
+		return message.Result{}, fmt.Errorf("iterate outbox recipients: %w", err)
+	}
+	if err := recipientRows.Close(); err != nil {
+		return message.Result{}, fmt.Errorf("close outbox recipients: %w", err)
+	}
+	payload, err := json.Marshal(map[string]any{"message_id": messageID, "conversation_id": conversationID, "sequence": sequence, "sender_id": senderID, "content": content, "recipient_ids": recipientIDs})
 	if err != nil {
 		return message.Result{}, fmt.Errorf("marshal message outbox event: %w", err)
 	}

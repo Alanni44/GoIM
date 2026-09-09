@@ -33,4 +33,5 @@ message DeliverMessageRequest {
   uint64 sequence = 3;
   uint64 sender_id = 4;
   string content = 5;
+  uint64 recipient_id = 6;
 }
