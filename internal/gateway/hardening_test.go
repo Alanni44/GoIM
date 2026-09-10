@@ -13,8 +13,41 @@ import (
 	"github.com/gorilla/websocket"
 	"goim/internal/auth"
 	"goim/internal/conversation"
+	"goim/internal/presence"
 	ws "goim/internal/transport/ws"
 )
+
+func TestExpiredPresenceClosesSocketAndReconnectRestoresRoute(t *testing.T) {
+	tokens := auth.NewTokenManager("test", time.Hour)
+	token, _ := tokens.Issue(7)
+	repo := presence.NewRepository(presence.NewMemoryStore())
+	manager := NewManager()
+	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{Presence: repo, GatewayID: "gateway", HeartbeatInterval: 10 * time.Millisecond}))
+	defer server.Close()
+	conn := dialGateway(t, server.URL, token)
+	defer conn.Close()
+	waitFor(t, time.Second, func() bool { _, ok, _ := repo.Get(context.Background(), "7"); return ok })
+	// Simulate a TTL expiry after a Redis outage or a paused gateway.
+	if err := repo.Set(context.Background(), "7", "gateway", -time.Second); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	_, _, err := conn.ReadMessage()
+	if !websocket.IsCloseError(err, websocket.CloseGoingAway) {
+		t.Fatalf("unroutable socket not closed: %v", err)
+	}
+	reconnected := dialGateway(t, server.URL, token)
+	defer reconnected.Close()
+	waitFor(t, time.Second, func() bool { got, ok, _ := repo.Get(context.Background(), "7"); return ok && got == "gateway" })
+	if err := reconnected.WriteJSON(ws.Frame{Type: ws.TypePing}); err != nil {
+		t.Fatal(err)
+	}
+	_ = reconnected.SetReadDeadline(time.Now().Add(time.Second))
+	var pong ws.MessageFrame
+	if err := reconnected.ReadJSON(&pong); err != nil || pong.Type != ws.TypePong {
+		t.Fatalf("recovered socket: %+v %v", pong, err)
+	}
+}
 
 func TestHandlerRejectsOversizeWireMessage(t *testing.T) {
 	tokens := auth.NewTokenManager("test", time.Hour)

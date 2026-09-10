@@ -3,10 +3,33 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 
 	"goim/internal/auth"
 )
+
+const maxAuthBodyBytes = 16 * 1024
+
+func decodeAuthRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
+	decoder := json.NewDecoder(r.Body)
+	err := decoder.Decode(target)
+	if err == nil {
+		var extra any
+		err = decoder.Decode(&extra)
+		if errors.Is(err, io.EOF) {
+			return true
+		}
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds 16 KiB")
+	} else {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	}
+	return false
+}
 
 type authHandler struct {
 	service *auth.Service
@@ -20,8 +43,7 @@ type registerRequest struct {
 
 func (h *authHandler) register(w http.ResponseWriter, r *http.Request) {
 	var request registerRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	if !decodeAuthRequest(w, r, &request) {
 		return
 	}
 	user, err := h.service.Register(r.Context(), request.Email, request.Password, request.DisplayName)
@@ -45,8 +67,7 @@ type loginRequest struct {
 
 func (h *authHandler) login(w http.ResponseWriter, r *http.Request) {
 	var request loginRequest
-	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	if !decodeAuthRequest(w, r, &request) {
 		return
 	}
 	token, err := h.service.Login(r.Context(), request.Email, request.Password)

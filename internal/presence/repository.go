@@ -3,6 +3,7 @@ package presence
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -10,6 +11,10 @@ import (
 )
 
 const keyPrefix = "goim:presence:user:"
+
+// ErrRouteLost requires the gateway to reconnect its unroutable sockets. It
+// includes expired routes and ownership transferred to another gateway.
+var ErrRouteLost = errors.New("presence route is missing or owned by another gateway")
 
 // Repository stores the Gateway that currently owns a user's WebSocket route.
 type Repository interface {
@@ -79,7 +84,14 @@ end
 return 0`)
 
 func (s *RedisStore) ExpireIfValue(ctx context.Context, key, value string, ttl time.Duration) error {
-	return expireIfValueScript.Run(ctx, s.client, []string{key}, value, ttl.Milliseconds()).Err()
+	renewed, err := expireIfValueScript.Run(ctx, s.client, []string{key}, value, ttl.Milliseconds()).Int()
+	if err != nil {
+		return err
+	}
+	if renewed == 0 {
+		return ErrRouteLost
+	}
+	return nil
 }
 
 func (s *RedisStore) DeleteIfValue(ctx context.Context, key, value string) error {
@@ -124,8 +136,9 @@ func (s *MemoryStore) ExpireIfValue(_ context.Context, key, value string, ttl ti
 	if ok && entry.value == value && time.Now().Before(entry.expiresAt) {
 		entry.expiresAt = time.Now().Add(ttl)
 		s.entries[key] = entry
+		return nil
 	}
-	return nil
+	return ErrRouteLost
 }
 
 func (s *MemoryStore) DeleteIfValue(_ context.Context, key, value string) error {

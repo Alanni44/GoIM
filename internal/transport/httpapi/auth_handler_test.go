@@ -6,12 +6,33 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"goim/internal/auth"
 	"goim/internal/transport/httpapi"
 )
+
+func TestAuthRejectsOversizedBodiesIncludingChunkedAndTrailingBytes(t *testing.T) {
+	for _, endpoint := range []string{"register", "login"} {
+		for _, chunked := range []bool{false, true} {
+			for _, body := range []string{`{"email":"` + strings.Repeat("a", 32768) + `","password":"secret"}`, `{"email":"a@b.test","password":"secret"}` + strings.Repeat(" ", 32768)} {
+				router, _ := newRouter(t)
+				req := newJSONRequest("POST", "/v1/auth/"+endpoint, body)
+				if chunked {
+					req.ContentLength = -1
+					req.TransferEncoding = []string{"chunked"}
+				}
+				rr := httptest.NewRecorder()
+				router.ServeHTTP(rr, req)
+				if rr.Code != http.StatusRequestEntityTooLarge {
+					t.Fatalf("%s chunked=%t status=%d want 413; %s", endpoint, chunked, rr.Code, rr.Body.String())
+				}
+			}
+		}
+	}
+}
 
 func TestRegisterCreatesUser(t *testing.T) {
 	router, _ := newRouter(t)

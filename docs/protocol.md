@@ -5,6 +5,12 @@
 All protected endpoints require `Authorization: Bearer <JWT>`. Error responses
 are JSON with `code` and `message`; unauthenticated requests return 401.
 
+Registration and login bodies are limited to 16 KiB, including chunked bodies
+and trailing bytes. Oversized requests return 413; malformed JSON or multiple
+JSON values return 400. The API server bounds header reads to 5 seconds, request
+reads to 10 seconds, response writes to 15 seconds, and idle connections to 60
+seconds.
+
 | Method and path | Request fields | Success response |
 | --- | --- | --- |
 | `POST /v1/auth/register` | `email`, `password`, `display_name` | 201 `{user:{id,email,display_name}}` |
@@ -72,4 +78,6 @@ Outbox claims only the oldest unpublished row for each conversation key, and
 Kafka hashes that key to a partition. A retry after a publish/commit ambiguity may
 repeat an earlier message; these settings do not provide exactly-once delivery.
 Presence renewal extends only a route still owned by the current gateway and
-never takes ownership back from a newer gateway.
+never takes ownership back from a newer gateway. A missing, replaced, or failed
+renewal closes that gateway's affected sockets with code 1001 and reconnect
+guidance. Reconnection registers a fresh route; clients should then SYNC history.

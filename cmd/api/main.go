@@ -21,6 +21,16 @@ import (
 
 func main() { run("api") }
 
+func newHTTPServer(address string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr: address, Handler: handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 func run(service string) {
 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
 	flag.Parse()
@@ -47,9 +57,9 @@ func run(service string) {
 	authService := auth.NewService(mysql.NewUserRepository(db), tokens)
 	conversationService := conversation.NewService(mysql.NewConversationMemberRepository(db))
 	router := httpapi.NewRouter(authService, tokens, nil, conversationService)
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(router, observability.NewMetrics(), observability.NewHealthWithProbes(
+	server := newHTTPServer(c.HTTPAddr, observability.Handler(router, observability.NewMetrics(), observability.NewHealthWithProbes(
 		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
-	))}
+	)))
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	if err := health.Run(ctx, server); err != nil {
 		log.Fatal(err)

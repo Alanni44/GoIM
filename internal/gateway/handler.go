@@ -221,8 +221,17 @@ func (h *handler) scanSessions(ctx context.Context) {
 					return
 				}
 				renewCtx, cancel := context.WithTimeout(ctx, time.Second)
-				_ = h.options.Presence.RenewIfOwned(renewCtx, user, h.options.GatewayID, h.options.PresenceTTL)
+				err := h.options.Presence.RenewIfOwned(renewCtx, user, h.options.GatewayID, h.options.PresenceTTL)
 				cancel()
+				if err != nil {
+					// Missing or uncertain routes must not leave apparently healthy
+					// sockets that cannot receive delivery. Reconnect registers anew.
+					for conn, sessionUser := range sessions {
+						if sessionUser == user {
+							conn.closeAsync(websocket.CloseGoingAway, "presence unavailable; reconnect")
+						}
+					}
+				}
 			}
 		}
 	}

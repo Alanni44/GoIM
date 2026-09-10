@@ -29,6 +29,12 @@ are required: the producer must verify it created persisted messages during the
 pause, and the assertion must verify their recovery and ordered sync. Both must
 exit nonzero or throw on failure. Kafka is unpaused even if the producer fails.
 
+When recipient arguments are supplied, `load` waits for an application PONG
+before starting senders, then drains every acknowledged message ID's delivery
+for up to `-timeout` after sending finishes. It closes and joins recipient
+workers before printing final measurements. Missing acknowledgements, recipient
+setup failures, or incomplete delivery drains produce a nonzero exit status.
+
 ## Integration prerequisites
 
 Docker runtime validation is deliberately not performed by this repository task.
