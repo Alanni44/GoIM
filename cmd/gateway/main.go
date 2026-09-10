@@ -81,7 +81,7 @@ func run(service string) {
 		}),
 	))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
-	if err := health.RunWith(ctx, server, manager.CloseAll); err != nil {
+	if err := health.RunWith(ctx, server, func() { _ = manager.ShutdownAndWait(context.Background()) }); err != nil {
 		log.Fatal(err)
 	}
 	grpcServer.GracefulStop()

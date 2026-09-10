@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -32,6 +33,7 @@ type userGate struct{ token chan struct{} }
 type Manager struct {
 	shards  [managerShardCount]shard
 	metrics *observability.Metrics
+	cleanup sync.WaitGroup
 }
 
 // SetMetrics installs the metrics sink before the manager begins serving.
@@ -137,6 +139,38 @@ func (m *Manager) CloseAll() {
 	}
 }
 
+// ShutdownAndWait closes every connection, performs its lifecycle unregistration,
+// and waits for all presence cleanup callbacks before dependencies are closed.
+func (m *Manager) ShutdownAndWait(ctx context.Context) error {
+	type entry struct {
+		userID uint64
+		conn   *Connection
+	}
+	var entries []entry
+	for index := range m.shards {
+		shard := &m.shards[index]
+		shard.mu.RLock()
+		for userID, connections := range shard.conns {
+			for _, conn := range connections {
+				entries = append(entries, entry{userID, conn})
+			}
+		}
+		shard.mu.RUnlock()
+	}
+	for _, item := range entries {
+		item.conn.Close(NormalCloseCode, "gateway shutting down")
+		m.unregisterIfSame(item.userID, item.conn)
+	}
+	done := make(chan struct{})
+	go func() { m.cleanup.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // unregisterIfSame prevents a stale delivery snapshot from deleting a newer
 // connection that was registered with the same connection ID.
 func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
@@ -169,14 +203,17 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 		}
 		shard.mu.Unlock()
 		if last {
+			m.cleanup.Add(1)
 			go func() {
+				defer m.cleanup.Done()
 				conn.unregistered(true)
 				m.releaseFinalGate(userID, gate)
 			}()
 			return true
 		}
 		gate.token <- struct{}{}
-		go conn.unregistered(false)
+		m.cleanup.Add(1)
+		go func() { defer m.cleanup.Done(); conn.unregistered(false) }()
 		return false
 	}
 }

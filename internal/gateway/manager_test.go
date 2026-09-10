@@ -53,6 +53,42 @@ func TestCloseAllConcurrentWithRegister(t *testing.T) {
 	workers.Wait()
 }
 
+func TestShutdownAndWaitDrainsUnregisterCleanup(t *testing.T) {
+	manager := NewManager()
+	cleanupStarted := make(chan struct{})
+	releaseCleanup := make(chan struct{})
+	connection := NewConnectionWithOptions("drain", newTestWire(), ConnectionOptions{OnUnregistered: func(last bool) {
+		if last {
+			close(cleanupStarted)
+			<-releaseCleanup
+		}
+	}})
+	if err := manager.Register(7, connection); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- manager.ShutdownAndWait(context.Background()) }()
+	select {
+	case <-cleanupStarted:
+	case <-time.After(time.Second):
+		t.Fatal("cleanup did not start")
+	}
+	select {
+	case <-done:
+		t.Fatal("shutdown returned before cleanup completed")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(releaseCleanup)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not drain")
+	}
+}
+
 func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {
 	manager := NewManager()
 	slowWire := newBlockingCloseWire()
