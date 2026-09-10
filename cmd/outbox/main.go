@@ -2,13 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
-	"syscall"
 	"strings"
+	"syscall"
 
 	"github.com/segmentio/kafka-go"
 
@@ -16,6 +17,7 @@ import (
 	"goim/internal/health"
 	"goim/internal/outbox"
 	"goim/internal/repository/mysql"
+	"goim/internal/worker"
 )
 
 func main() { run("outbox") }
@@ -30,16 +32,23 @@ func run(service string) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	dsn := os.Getenv("GOIM_MYSQL_DSN")
-	if dsn == "" { log.Fatal("GOIM_MYSQL_DSN is required") }
+	if dsn == "" {
+		log.Fatal("GOIM_MYSQL_DSN is required")
+	}
 	db, err := mysql.Open(dsn)
-	if err != nil { log.Fatalf("open outbox database: %v", err) }
+	if err != nil {
+		log.Fatalf("open outbox database: %v", err)
+	}
 	defer db.Close()
 	brokers := os.Getenv("GOIM_KAFKA_BROKERS")
-	if brokers == "" { brokers = "127.0.0.1:9092" }
+	if brokers == "" {
+		brokers = "127.0.0.1:9092"
+	}
 	writer := &kafka.Writer{Addr: kafka.TCP(strings.Split(brokers, ",")...), RequiredAcks: kafka.RequireAll}
 	defer writer.Close()
 	publisher := outbox.NewPublisher(outbox.NewRepository(db), outbox.NewKafkaProducer(writer), 100)
-	go func() { if err := publisher.Run(ctx); err != nil && ctx.Err() == nil { log.Printf("outbox publisher: %v", err) } }()
+	workerErrors := make(chan error, 1)
+	go func() { workerErrors <- publisher.Run(ctx) }()
 	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" {
 			http.NotFound(w, r)
@@ -48,7 +57,28 @@ func run(service string) {
 		w.WriteHeader(http.StatusOK)
 	})}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
-	if err := health.Run(ctx, server); err != nil {
-		log.Fatal(err)
+	healthErrors := make(chan error, 1)
+	go func() { healthErrors <- health.Run(ctx, server) }()
+	select {
+	case err := <-healthErrors:
+		stop()
+		if workerErr := worker.Await(ctx, workerErrors); workerErr != nil {
+			log.Fatal("outbox worker: ", workerErr)
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+	case workerErr := <-workerErrors:
+		shuttingDown := ctx.Err() != nil
+		stop()
+		if err := <-healthErrors; err != nil {
+			log.Printf("outbox health server: %v", err)
+		}
+		if workerErr == nil {
+			log.Fatal("outbox worker exited unexpectedly")
+		}
+		if !shuttingDown || !errors.Is(workerErr, context.Canceled) {
+			log.Fatal("outbox worker: ", workerErr)
+		}
 	}
 }
