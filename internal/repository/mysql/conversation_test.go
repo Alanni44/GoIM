@@ -82,6 +82,7 @@ func resetSchema(t *testing.T, db *sql.DB) {
 		"000001_initial.up.sql",
 		"000002_conversation_direct_key.up.sql",
 		"000003_message_id_allocations.up.sql",
+		"000004_outbox_key_order.up.sql",
 	} {
 		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {

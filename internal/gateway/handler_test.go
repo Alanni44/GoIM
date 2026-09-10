@@ -71,6 +71,10 @@ func (p *presenceObserver) Set(context.Context, string, string, time.Duration) e
 
 func (*presenceObserver) Get(context.Context, string) (string, bool, error) { return "", false, nil }
 
+func (*presenceObserver) RenewIfOwned(context.Context, string, string, time.Duration) error {
+	return nil
+}
+
 func (p *presenceObserver) DeleteIfOwned(context.Context, string, string) error {
 	p.deleteCalls <- struct{}{}
 	return nil

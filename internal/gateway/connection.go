@@ -44,6 +44,7 @@ type ConnectionOptions struct {
 	Clock            Clock
 	OnFrame          FrameHandler
 	OnUnregistered   func(last bool)
+	LifecycleDone    <-chan struct{}
 }
 
 // Connection owns an individual WebSocket's queues and I/O lifetime.
@@ -62,6 +63,9 @@ type Connection struct {
 	wireCloseDone    chan struct{}
 	runOnce          sync.Once
 	runDone          chan struct{}
+	runMu            sync.Mutex
+	runStarted       bool
+	lifecycleDone    <-chan struct{}
 }
 
 func NewConnection(id string, wire Wire, outboundCapacity int, clock Clock) *Connection {
@@ -93,6 +97,7 @@ func NewConnectionWithOptions(id string, wire Wire, options ConnectionOptions) *
 		done:            make(chan struct{}),
 		wireCloseDone:   make(chan struct{}),
 		runDone:         make(chan struct{}),
+		lifecycleDone:   options.LifecycleDone,
 	}
 	connection.Touch()
 	return connection
@@ -126,18 +131,58 @@ func (c *Connection) Enqueue(frame ws.MessageFrame) error {
 	}
 }
 
+// EnqueueWait applies bounded backpressure to client-requested history. Live
+// push continues to use Enqueue, so a slow history reader cannot block Push.
+func (c *Connection) EnqueueWait(ctx context.Context, frame ws.MessageFrame) error {
+	if c.IsClosed() {
+		return ErrConnectionClosed
+	}
+	select {
+	case <-c.done:
+		return ErrConnectionClosed
+	case <-ctx.Done():
+		return ctx.Err()
+	case c.outbound <- frame:
+		return nil
+	}
+}
+
+func (c *Connection) waitWorkers() {
+	if c.lifecycleDone != nil {
+		<-c.lifecycleDone
+	}
+	c.runMu.Lock()
+	started := c.runStarted
+	c.runMu.Unlock()
+	if started {
+		<-c.runDone
+	}
+	if c.IsClosed() {
+		<-c.wireCloseDone
+	}
+}
+
 // Run starts precisely one reader and one writer. The first invocation owns
 // the connection lifecycle and its context; concurrent or later invocations
 // wait for that lifecycle to finish without starting additional I/O workers.
 func (c *Connection) Run(ctx context.Context) {
 	c.runOnce.Do(func() {
 		defer close(c.runDone)
+		c.runMu.Lock()
+		if c.IsClosed() {
+			c.runMu.Unlock()
+			return
+		}
+		c.runStarted = true
+		c.runMu.Unlock()
 		c.run(ctx)
 	})
 	<-c.runDone
 }
 
 func (c *Connection) run(ctx context.Context) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if c.wire == nil {
 		c.Close(NormalCloseCode, "missing wire")
 		return
@@ -151,6 +196,7 @@ func (c *Connection) run(ctx context.Context) {
 		c.Close(NormalCloseCode, "context canceled")
 	case <-c.done:
 	}
+	cancel()
 	workers.Wait()
 	<-c.wireCloseDone
 }

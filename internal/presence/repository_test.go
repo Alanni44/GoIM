@@ -66,5 +66,9 @@ func (r *countingRepository) Calls() int {
 	return r.setCalls
 }
 
+func (r *countingRepository) RenewIfOwned(ctx context.Context, user, gateway string, ttl time.Duration) error {
+	return r.Set(ctx, user, gateway, ttl)
+}
+
 func (*countingRepository) Get(context.Context, string) (string, bool, error)   { return "", false, nil }
 func (*countingRepository) DeleteIfOwned(context.Context, string, string) error { return nil }

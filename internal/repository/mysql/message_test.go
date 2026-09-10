@@ -7,7 +7,53 @@ import (
 	"testing"
 
 	"goim/internal/message"
+	"goim/internal/outbox"
 )
+
+func TestOutboxClaimsOnlyOldestUnpublishedEventPerConversation(t *testing.T) {
+	db := openTestDatabase(t)
+	resetSchema(t, db)
+	ctx := context.Background()
+	for _, key := range []string{"9", "9", "10"} {
+		if _, err := db.ExecContext(ctx, "INSERT INTO outbox_events (topic,event_key,payload) VALUES ('im.message.created', ?, '{}')", key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := outbox.NewRepository(db)
+	first, err := repo.Claim(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Rollback()
+	if len(first.Events()) != 1 || first.Events()[0].Key != "9" {
+		t.Fatalf("first=%+v", first.Events())
+	}
+	second, err := repo.Claim(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Rollback()
+	if len(second.Events()) != 1 || second.Events()[0].Key != "10" {
+		t.Fatalf("concurrent claim bypassed locked predecessor: %+v", second.Events())
+	}
+	if err := second.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.MarkPublished(ctx, first.Events()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := repo.Claim(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Rollback()
+	if len(next.Events()) != 2 || next.Events()[0].Key != "9" {
+		t.Fatalf("next=%+v", next.Events())
+	}
+}
 
 func TestMessageRepositoryConcurrentDuplicateSendPersistsOnce(t *testing.T) {
 	db := openTestDatabase(t)
@@ -65,17 +111,34 @@ func TestMessageRepositorySnapshotsRecipientsInOutboxPayload(t *testing.T) {
 	db := openTestDatabase(t)
 	resetSchema(t, db)
 	ctx := context.Background()
-	for _, statement := range []struct { query string; args []any }{
+	for _, statement := range []struct {
+		query string
+		args  []any
+	}{
 		{"INSERT INTO users (id, username, password_hash, display_name) VALUES (?, ?, ?, ?)", []any{1, "sender", "hash", "Sender"}},
 		{"INSERT INTO users (id, username, password_hash, display_name) VALUES (?, ?, ?, ?)", []any{2, "recipient", "hash", "Recipient"}},
 		{"INSERT INTO conversations (id, type) VALUES (?, ?)", []any{9, "DIRECT"}},
 		{"INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)", []any{9, 1, "MEMBER"}},
 		{"INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)", []any{9, 2, "MEMBER"}},
-	} { if _, err := db.ExecContext(ctx, statement.query, statement.args...); err != nil { t.Fatalf("seed database: %v", err) } }
-	if _, err := NewMessageRepository(db).Send(ctx, 1, "client-snapshot", 9, "hello"); err != nil { t.Fatalf("Send() error = %v", err) }
+	} {
+		if _, err := db.ExecContext(ctx, statement.query, statement.args...); err != nil {
+			t.Fatalf("seed database: %v", err)
+		}
+	}
+	if _, err := NewMessageRepository(db).Send(ctx, 1, "client-snapshot", 9, "hello"); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
 	var payload []byte
-	if err := db.QueryRowContext(ctx, "SELECT payload FROM outbox_events").Scan(&payload); err != nil { t.Fatalf("read outbox payload: %v", err) }
-	var event struct { RecipientIDs []uint64 `json:"recipient_ids"` }
-	if err := json.Unmarshal(payload, &event); err != nil { t.Fatalf("decode outbox payload: %v", err) }
-	if len(event.RecipientIDs) != 1 || event.RecipientIDs[0] != 2 { t.Fatalf("recipient_ids = %v, want [2]", event.RecipientIDs) }
+	if err := db.QueryRowContext(ctx, "SELECT payload FROM outbox_events").Scan(&payload); err != nil {
+		t.Fatalf("read outbox payload: %v", err)
+	}
+	var event struct {
+		RecipientIDs []uint64 `json:"recipient_ids"`
+	}
+	if err := json.Unmarshal(payload, &event); err != nil {
+		t.Fatalf("decode outbox payload: %v", err)
+	}
+	if len(event.RecipientIDs) != 1 || event.RecipientIDs[0] != 2 {
+		t.Fatalf("recipient_ids = %v, want [2]", event.RecipientIDs)
+	}
 }

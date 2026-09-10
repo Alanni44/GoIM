@@ -21,6 +21,9 @@ if (-not (Test-Path $ComposeFile)) {
 if ([string]::IsNullOrWhiteSpace($env:GOIM_FAULT_ASSERT_COMMAND)) {
     throw "Set GOIM_FAULT_ASSERT_COMMAND to the command that proves ordered sync completed after recovery."
 }
+if ([string]::IsNullOrWhiteSpace($env:GOIM_FAULT_SEND_COMMAND)) {
+    throw "Set GOIM_FAULT_SEND_COMMAND to a command that creates and verifies persisted messages while Kafka is paused; it must fail if no messages were produced."
+}
 
 function Invoke-Compose([string[]]$Arguments) {
     & docker compose -f $ComposeFile --profile integration @Arguments
@@ -35,15 +38,16 @@ Invoke-Compose @("start", "gateway-2")
 
 Write-Host "Pausing Kafka while the supplied producer creates messages..."
 Invoke-Compose @("pause", "kafka")
-if (-not [string]::IsNullOrWhiteSpace($env:GOIM_FAULT_SEND_COMMAND)) {
+try {
+    $global:LASTEXITCODE = 0
     Invoke-Expression $env:GOIM_FAULT_SEND_COMMAND
     if ($LASTEXITCODE -ne 0) { throw "GOIM_FAULT_SEND_COMMAND failed" }
-} else {
-    Write-Warning "GOIM_FAULT_SEND_COMMAND is unset; no messages were created during the Kafka pause."
+} finally {
+    Invoke-Compose @("unpause", "kafka")
 }
-Invoke-Compose @("unpause", "kafka")
 
 Write-Host "Asserting recovery and ordered sync..."
+$global:LASTEXITCODE = 0
 Invoke-Expression $env:GOIM_FAULT_ASSERT_COMMAND
 if ($LASTEXITCODE -ne 0) { throw "GOIM_FAULT_ASSERT_COMMAND failed; sync did not complete" }
 Write-Host "Fault demonstration passed."

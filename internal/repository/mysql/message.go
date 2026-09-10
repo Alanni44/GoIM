@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-sql-driver/mysql"
 	"goim/internal/conversation"
@@ -23,6 +24,34 @@ func NewMessageRepository(db *sql.DB) *MessageRepository {
 }
 
 func (r *MessageRepository) Send(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
+	return retryMessageTransaction(ctx, func() (message.Result, error) {
+		return r.sendOnce(ctx, senderID, clientID, conversationID, content)
+	})
+}
+
+// Retry a whole rolled-back transaction, never an individual statement. Unknown
+// commit/network errors remain errors; the caller can retry with the same key.
+func retryMessageTransaction(ctx context.Context, send func() (message.Result, error)) (message.Result, error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return message.Result{}, err
+		}
+		result, err := send()
+		var databaseErr *mysql.MySQLError
+		if err == nil || attempt == 3 || !errors.As(err, &databaseErr) || (databaseErr.Number != 1213 && databaseErr.Number != 1205) {
+			return result, err
+		}
+		timer := time.NewTimer(time.Duration(1<<attempt) * 10 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return message.Result{}, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return message.Result{}, fmt.Errorf("begin message transaction: %w", err)

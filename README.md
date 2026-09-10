@@ -18,21 +18,28 @@ make fault-test
 ```
 
 `test-integration` compiles the two-gateway acceptance test and skips it unless
-the required `GOIM_*` endpoint, token, and conversation variables are supplied.
+`GOIM_API_URL`, `GOIM_GATEWAY_1_WS`, and `GOIM_GATEWAY_2_WS` are supplied. The
+harness registers two test accounts, logs in, and creates its conversation.
 It does not start Docker. `load` is a client-only tool; pass `-url`, `-token`,
 and `-conversation` (and optionally recipient arguments) after an environment is
 ready. `fault-test` exits safely until `GOIM_ALLOW_FAULT_TEST=1` is explicitly
-set; it is destructive to the selected disposable Compose project.
+set; it stops and restarts gateway-2 and pauses Kafka in the selected disposable
+Compose project. Both `GOIM_FAULT_SEND_COMMAND` and `GOIM_FAULT_ASSERT_COMMAND`
+are required: the producer must verify it created persisted messages during the
+pause, and the assertion must verify their recovery and ordered sync. Both must
+exit nonzero or throw on failure. Kafka is unpaused even if the producer fails.
 
 ## Integration prerequisites
 
 Docker runtime validation is deliberately not performed by this repository task.
 The `integration` Compose profile supplies two gateways with distinct advertised
 addresses (`gateway-1:9090`, `gateway-2:9090`) and host WebSocket ports 8081/8082.
-Before attempting it, provide a disposable Docker host, apply `migrations/*.up.sql`,
-and ensure an API process actually wires auth and conversation services to MySQL.
-The current `cmd/api` only serves health, so it cannot mint the tokens or history
-endpoint required by the acceptance harness without that application wiring.
+The profile runs migrations in order and wires the API's auth and conversation
+services to MySQL, including login and history. Gateway SYNC streams up to 100
+authorized messages after the requested sequence. Use a fresh disposable Compose
+database for first startup: the migration job is not an idempotent migration runner.
+Kafka advertises `kafka:19092` internally and `localhost:9092` to host clients;
+gateway gRPC host ports are 9090/9091, avoiding Kafka's host port.
 
 When those prerequisites are available, start the profile explicitly:
 

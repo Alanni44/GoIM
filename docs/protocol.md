@@ -59,3 +59,17 @@ exactly-once delivery guarantee, no global ordering across conversations, and no
 implemented WebSocket `SYNC` guarantee beyond a single authorized, ascending
 history response. Clients should page with `after_sequence` and deduplicate by
 `message_id` when reconnecting.
+
+The gateway bounds the complete incoming JSON message before decoding (by default
+397312 bytes, allowing escaped content plus envelope fields) and separately caps
+decoded content at 64 KiB. Oversized wire messages close with code 1009. SYNC uses
+bounded queue backpressure with a three-second default request deadline; live push
+still disconnects a saturated outbound queue. Each SYNC response contains at most
+100 messages. Concurrent live pushes can interleave with history, so clients must
+merge by sequence and deduplicate message IDs.
+
+Outbox claims only the oldest unpublished row for each conversation key, and
+Kafka hashes that key to a partition. A retry after a publish/commit ambiguity may
+repeat an earlier message; these settings do not provide exactly-once delivery.
+Presence renewal extends only a route still owned by the current gateway and
+never takes ownership back from a newer gateway.

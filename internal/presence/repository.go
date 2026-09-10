@@ -14,12 +14,14 @@ const keyPrefix = "goim:presence:user:"
 // Repository stores the Gateway that currently owns a user's WebSocket route.
 type Repository interface {
 	Set(ctx context.Context, userID, gatewayID string, ttl time.Duration) error
+	RenewIfOwned(ctx context.Context, userID, gatewayID string, ttl time.Duration) error
 	Get(ctx context.Context, userID string) (gatewayID string, ok bool, err error)
 	DeleteIfOwned(ctx context.Context, userID, gatewayID string) error
 }
 
 type Store interface {
 	Set(context.Context, string, string, time.Duration) error
+	ExpireIfValue(context.Context, string, string, time.Duration) error
 	Get(context.Context, string) (string, bool, error)
 	DeleteIfValue(context.Context, string, string) error
 }
@@ -34,6 +36,10 @@ func (r *repository) Set(ctx context.Context, userID, gatewayID string, ttl time
 
 func (r *repository) Get(ctx context.Context, userID string) (string, bool, error) {
 	return r.store.Get(ctx, presenceKey(userID))
+}
+
+func (r *repository) RenewIfOwned(ctx context.Context, userID, gatewayID string, ttl time.Duration) error {
+	return r.store.ExpireIfValue(ctx, presenceKey(userID), gatewayID, ttl)
 }
 
 func (r *repository) DeleteIfOwned(ctx context.Context, userID, gatewayID string) error {
@@ -65,6 +71,16 @@ if redis.call("GET", KEYS[1]) == ARGV[1] then
   return redis.call("DEL", KEYS[1])
 end
 return 0`)
+
+var expireIfValueScript = redis.NewScript(`
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("PEXPIRE", KEYS[1], ARGV[2])
+end
+return 0`)
+
+func (s *RedisStore) ExpireIfValue(ctx context.Context, key, value string, ttl time.Duration) error {
+	return expireIfValueScript.Run(ctx, s.client, []string{key}, value, ttl.Milliseconds()).Err()
+}
 
 func (s *RedisStore) DeleteIfValue(ctx context.Context, key, value string) error {
 	return deleteIfValueScript.Run(ctx, s.client, []string{key}, value).Err()
@@ -99,6 +115,17 @@ func (s *MemoryStore) Get(_ context.Context, key string) (string, bool, error) {
 		return "", false, nil
 	}
 	return entry.value, true, nil
+}
+
+func (s *MemoryStore) ExpireIfValue(_ context.Context, key, value string, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	entry, ok := s.entries[key]
+	if ok && entry.value == value && time.Now().Before(entry.expiresAt) {
+		entry.expiresAt = time.Now().Add(ttl)
+		s.entries[key] = entry
+	}
+	return nil
 }
 
 func (s *MemoryStore) DeleteIfValue(_ context.Context, key, value string) error {

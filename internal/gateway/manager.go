@@ -174,7 +174,7 @@ func (m *Manager) ShutdownAndWait(ctx context.Context) error {
 	}
 	m.lifecycleMu.Unlock()
 	for _, item := range entries {
-		item.conn.Close(NormalCloseCode, "gateway shutting down")
+		item.conn.closeAsync(NormalCloseCode, "gateway shutting down")
 		m.unregisterIfSame(item.userID, item.conn)
 	}
 	m.lifecycleMu.Lock()
@@ -229,12 +229,13 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 			go func() {
 				conn.unregistered(true)
 				m.releaseFinalGate(userID, gate)
+				conn.waitWorkers()
 				m.completeLifecycle()
 			}()
 			return true
 		}
 		gate.token <- struct{}{}
-		go func() { conn.unregistered(false); m.completeLifecycle() }()
+		go func() { conn.unregistered(false); conn.waitWorkers(); m.completeLifecycle() }()
 		return false
 	}
 }

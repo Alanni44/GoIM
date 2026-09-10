@@ -85,10 +85,14 @@ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOp
 }
 
 type handler struct {
-	manager  *Manager
-	verifier auth.TokenVerifier
-	options  HandlerOptions
-	upgrader websocket.Upgrader
+	manager           *Manager
+	verifier          auth.TokenVerifier
+	options           HandlerOptions
+	upgrader          websocket.Upgrader
+	maintenanceMu     sync.Mutex
+	sessions          map[*Connection]string
+	maintenanceCancel context.CancelFunc
+	maintenanceDone   chan struct{}
 }
 
 func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
@@ -105,7 +109,12 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if err != nil {
 		return
 	}
+	// JSON may encode each content byte as a six-byte escape. Bound the whole
+	// message (including fragmented frames) before Gorilla allocates its payload.
+	websocketConnection.SetReadLimit(6*int64(h.options.MaxContentBytes) + 4096)
 	var connection *Connection
+	lifecycleDone := make(chan struct{})
+	defer close(lifecycleDone)
 	userIDText := strconv.FormatUint(userID, 10)
 	presenceLifecycle := newPresenceLifecycle(h.options.Presence, userIDText, h.options.GatewayID)
 	connection = NewConnectionWithOptions(newConnectionID(), &gorillaWire{connection: websocketConnection}, ConnectionOptions{
@@ -116,6 +125,7 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 			return h.handleFrame(ctx, userID, connection, frame)
 		},
 		OnUnregistered: presenceLifecycle.Cleanup,
+		LifecycleDone:  lifecycleDone,
 	})
 	if err := h.manager.Register(userID, connection); err != nil {
 		_ = websocketConnection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "gateway registration failed"), time.Now().Add(time.Second))
@@ -136,21 +146,86 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	} else {
 		presenceLifecycle.Complete(false)
 	}
-	monitorDone := make(chan struct{})
-	monitor := NewHeartbeatMonitor(h.options.Clock, h.options.IdleTimeout)
-	go func() {
-		defer close(monitorDone)
-		monitor.Run(ctx, connection, h.options.HeartbeatInterval)
-	}()
-	presenceDone := make(chan struct{})
-	go func() {
-		defer close(presenceDone)
-		presence.NewHeartbeat(h.options.Presence, userIDText, h.options.GatewayID, h.options.PresenceTTL).Run(ctx)
-	}()
+	h.addSession(connection, userIDText)
+	defer h.removeSession(connection)
 	connection.Run(ctx)
-	cancel()
-	<-monitorDone
-	<-presenceDone
+}
+
+// A handler owns one scanner for all its sockets. Its final session stops and
+// joins the scanner, so tests and shutdown do not leak maintenance workers.
+func (h *handler) addSession(conn *Connection, userID string) {
+	h.maintenanceMu.Lock()
+	defer h.maintenanceMu.Unlock()
+	if len(h.sessions) == 0 {
+		h.sessions = make(map[*Connection]string)
+		ctx, cancel := context.WithCancel(context.Background())
+		h.maintenanceCancel = cancel
+		h.maintenanceDone = make(chan struct{})
+		done := h.maintenanceDone
+		go func() { defer close(done); h.scanSessions(ctx) }()
+	}
+	h.sessions[conn] = userID
+}
+
+func (h *handler) removeSession(conn *Connection) {
+	h.maintenanceMu.Lock()
+	delete(h.sessions, conn)
+	var done chan struct{}
+	if len(h.sessions) == 0 {
+		h.maintenanceCancel()
+		done = h.maintenanceDone
+	}
+	h.maintenanceMu.Unlock()
+	if done != nil {
+		<-done
+	}
+}
+
+func (h *handler) scanSessions(ctx context.Context) {
+	interval := h.options.HeartbeatInterval
+	if interval <= 0 {
+		interval = h.options.IdleTimeout / 2
+	}
+	if renewal := h.options.PresenceTTL / 3; interval > renewal {
+		interval = renewal
+	}
+	if interval <= 0 {
+		interval = time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		h.maintenanceMu.Lock()
+		sessions := make(map[*Connection]string, len(h.sessions))
+		for conn, user := range h.sessions {
+			sessions[conn] = user
+		}
+		h.maintenanceMu.Unlock()
+		users := make(map[string]struct{})
+		for conn, user := range sessions {
+			if !conn.IsClosed() && h.options.Clock.Now().Sub(conn.LastActive()) > h.options.IdleTimeout {
+				conn.closeAsync(NormalCloseCode, "idle timeout")
+			}
+			if !conn.IsClosed() {
+				users[user] = struct{}{}
+			}
+		}
+		if h.options.Presence != nil {
+			for user := range users {
+				if ctx.Err() != nil {
+					return
+				}
+				renewCtx, cancel := context.WithTimeout(ctx, time.Second)
+				_ = h.options.Presence.RenewIfOwned(renewCtx, user, h.options.GatewayID, h.options.PresenceTTL)
+				cancel()
+			}
+		}
+	}
 }
 
 type presenceLifecycle struct {
@@ -228,6 +303,8 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
 // sync emits the caller's authorized conversation history as normal MESSAGE
 // frames. ListMessages enforces membership and returns ascending sequences.
 func (h *handler) sync(ctx context.Context, userID uint64, connection *Connection, frame transportws.Frame) error {
+	ctx, cancel := context.WithTimeout(ctx, h.options.MessageTimeout)
+	defer cancel()
 	if h.options.ConversationService == nil {
 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ConversationID: frame.ConversationID, Retryable: true})
 	}
@@ -236,7 +313,7 @@ func (h *handler) sync(ctx context.Context, userID uint64, connection *Connectio
 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ConversationID: frame.ConversationID, Retryable: false})
 	}
 	for _, message := range messages {
-		if err := connection.Enqueue(transportws.MessageFrame{
+		if err := connection.EnqueueWait(ctx, transportws.MessageFrame{
 			Type:           transportws.TypeMessage,
 			ConversationID: message.ConversationID,
 			MessageID:      message.ID,

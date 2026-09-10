@@ -17,7 +17,12 @@ type Producer interface {
 }
 type KafkaProducer struct{ writer *kafka.Writer }
 
-func NewKafkaProducer(writer *kafka.Writer) *KafkaProducer { return &KafkaProducer{writer: writer} }
+func NewKafkaProducer(writer *kafka.Writer) *KafkaProducer {
+	// Configure before the writer is used: each conversation key must retain
+	// one partition even when a topic has multiple partitions.
+	writer.Balancer = &kafka.Hash{}
+	return &KafkaProducer{writer: writer}
+}
 func (p *KafkaProducer) Publish(ctx context.Context, record Record) error {
 	return p.writer.WriteMessages(ctx, kafka.Message{Topic: record.Topic, Key: []byte(record.Key), Value: record.Value})
 }

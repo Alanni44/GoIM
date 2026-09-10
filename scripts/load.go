@@ -4,6 +4,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"net/url"
@@ -98,6 +100,7 @@ func main() {
 	}
 
 	var measurements stats
+	runID := newRunID()
 	var receiverDone chan struct{}
 	if *receiverURL != "" && *receiverToken != "" {
 		receiverDone = make(chan struct{})
@@ -111,7 +114,7 @@ func main() {
 		go func() {
 			defer workers.Done()
 			for index := range jobs {
-				send(*endpoint, *token, *conversationID, index, *timeout, &measurements)
+				send(*endpoint, *token, *conversationID, runID, index, *timeout, &measurements)
 			}
 		}()
 	}
@@ -131,14 +134,22 @@ func main() {
 		*count, acknowledged, received, duplicates, percentile(latencies, 50), percentile(latencies, 95), percentile(latencies, 99), memory.HeapAlloc)
 }
 
-func send(endpoint, token string, conversationID uint64, index int, timeout time.Duration, measurements *stats) {
+func newRunID() string {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		panic(fmt.Errorf("allocate load run ID: %w", err))
+	}
+	return hex.EncodeToString(id[:])
+}
+
+func send(endpoint, token string, conversationID uint64, runID string, index int, timeout time.Duration, measurements *stats) {
 	connection, _, err := websocket.DefaultDialer.Dial(endpoint, map[string][]string{"Authorization": {"Bearer " + token}})
 	if err != nil {
 		return
 	}
 	defer connection.Close()
 	started := time.Now()
-	if err := connection.WriteJSON(clientFrame{Type: "SEND", ClientMessageID: fmt.Sprintf("load-%d", index), ConversationID: conversationID, Content: "load"}); err != nil {
+	if err := connection.WriteJSON(clientFrame{Type: "SEND", ClientMessageID: fmt.Sprintf("load-%s-%d", runID, index), ConversationID: conversationID, Content: "load"}); err != nil {
 		return
 	}
 	_ = connection.SetReadDeadline(time.Now().Add(timeout))

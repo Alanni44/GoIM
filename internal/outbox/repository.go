@@ -44,8 +44,9 @@ type Repository struct{ db *sql.DB }
 
 func NewRepository(db *sql.DB) *Repository { return &Repository{db: db} }
 
-// Claim reads a bounded, lock-compatible batch. SKIP LOCKED lets concurrent
-// publishers progress independently; events remain eligible until marked.
+// Claim locks only the oldest unpublished event for each conversation key.
+// A locked predecessor remains visible to the NOT EXISTS predicate, preventing
+// another publisher from skipping it and publishing a later sequence first.
 func (r *Repository) Claim(ctx context.Context, limit int) (Batch, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("outbox claim limit must be positive")
@@ -54,7 +55,13 @@ func (r *Repository) Claim(ctx context.Context, limit int) (Batch, error) {
 	if err != nil {
 		return nil, fmt.Errorf("begin outbox claim: %w", err)
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, topic, event_key, payload FROM outbox_events WHERE published_at IS NULL ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED`, limit)
+	rows, err := tx.QueryContext(ctx, `SELECT e.id, e.topic, e.event_key, e.payload FROM outbox_events e
+WHERE e.published_at IS NULL AND NOT EXISTS (
+ SELECT 1 FROM outbox_events predecessor
+ WHERE predecessor.topic = e.topic AND predecessor.event_key = e.event_key
+ AND predecessor.published_at IS NULL AND predecessor.id < e.id
+)
+ORDER BY e.id LIMIT ? FOR UPDATE SKIP LOCKED`, limit)
 	if err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("claim outbox events: %w", err)

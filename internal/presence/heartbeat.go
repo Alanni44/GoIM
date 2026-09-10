@@ -32,7 +32,7 @@ func (h *Heartbeat) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			_ = h.repository.Set(ctx, h.userID, h.gatewayID, h.ttl)
+			_ = h.repository.RenewIfOwned(ctx, h.userID, h.gatewayID, h.ttl)
 		}
 	}
 }
