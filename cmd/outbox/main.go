@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/segmentio/kafka-go"
 
@@ -51,7 +52,17 @@ func run(service string) {
 	publisher := outbox.NewPublisher(outbox.NewRepository(db), outbox.NewKafkaProducer(writer), 100, metrics)
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- publisher.Run(ctx) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return db.PingContext(ctx) }))}
+	brokerAddresses := strings.Split(brokers, ",")
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(
+		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
+		observability.Bounded(time.Second, func(ctx context.Context) error {
+			conn, err := kafka.DialContext(ctx, "tcp", brokerAddresses[0])
+			if err != nil {
+				return err
+			}
+			return conn.Close()
+		}),
+	))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()

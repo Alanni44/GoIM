@@ -3,10 +3,21 @@ package observability
 import (
 	"context"
 	"net/http"
+	"time"
 )
 
 // Probe checks a required dependency. A non-nil error makes health unavailable.
 type Probe func(context.Context) error
+
+// Bounded prevents a failed dependency from indefinitely consuming a health
+// request. Probes must only inspect readiness and never mutate dependency state.
+func Bounded(timeout time.Duration, probe Probe) Probe {
+	return func(ctx context.Context) error {
+		probeCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return probe(probeCtx)
+	}
+}
 
 // Health serves readiness based on all required dependency probes.
 type Health struct{ probes []Probe }

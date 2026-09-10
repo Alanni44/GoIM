@@ -43,12 +43,16 @@ func NewPublisher(store Store, producer Producer, batchSize int, metrics ...*obs
 }
 
 func (p *Publisher) PublishOnce(ctx context.Context) error {
+	if p.metrics != nil {
+		backlog, err := p.store.Backlog(ctx)
+		if err != nil {
+			return err
+		}
+		p.metrics.OutboxBacklog(backlog)
+	}
 	batch, err := p.store.Claim(ctx, p.batchSize)
 	if err != nil {
 		return err
-	}
-	if p.metrics != nil {
-		p.metrics.OutboxBacklog(len(batch.Events()))
 	}
 	defer batch.Rollback()
 	for _, event := range batch.Events() {

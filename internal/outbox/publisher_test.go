@@ -50,6 +50,7 @@ type fakeStore struct {
 }
 
 func (s *fakeStore) Claim(context.Context, int) (Batch, error) { return &fakeBatch{store: s}, nil }
+func (s *fakeStore) Backlog(context.Context) (int, error)      { return len(s.events), nil }
 
 type fakeBatch struct{ store *fakeStore }
 

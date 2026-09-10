@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"google.golang.org/grpc"
 
@@ -49,22 +51,39 @@ func run(service string) {
 	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
 	grpcErrors := make(chan error, 1)
 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return db.PingContext(ctx) }))}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) })))}
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()
 	log.Printf("%s Message gRPC listening on %s; health server listening on %s", service, c.Message.GRPCAddr, c.HTTPAddr)
-	select {
-	case err := <-grpcErrors:
-		log.Fatal(err)
-	case err := <-healthErrors:
-		log.Fatal(err)
-	case <-ctx.Done():
+	shutdown := func(healthAlreadyJoined bool) {
 		grpcServer.GracefulStop()
-		if err := <-grpcErrors; err != nil {
+		if err := <-grpcErrors; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			log.Fatal(err)
 		}
-		if err := <-healthErrors; err != nil {
+		if !healthAlreadyJoined {
+			if err := <-healthErrors; err != nil {
+				log.Fatal(err)
+			}
+		}
+	}
+	select {
+	case <-ctx.Done():
+		shutdown(false)
+	case err := <-grpcErrors:
+		if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 			log.Fatal(err)
 		}
+		stop()
+		if healthErr := <-healthErrors; healthErr != nil {
+			log.Fatal(healthErr)
+		}
+	case err := <-healthErrors:
+		if err != nil {
+			log.Fatal(err)
+		}
+		if ctx.Err() == nil {
+			log.Fatal("message health server exited unexpectedly")
+		}
+		shutdown(true)
 	}
 }

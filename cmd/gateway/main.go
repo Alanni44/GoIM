@@ -14,6 +14,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/connectivity"
 
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
@@ -69,7 +70,16 @@ func run(service string) {
 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
 	grpcErrors := make(chan error, 1)
 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(wsHandler, metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }))}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(wsHandler, metrics, observability.NewHealthWithProbes(
+		observability.Bounded(time.Second, func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }),
+		observability.Bounded(time.Second, func(context.Context) error {
+			messageConnection.Connect()
+			if messageConnection.GetState() != connectivity.Ready {
+				return errors.New("message gRPC unavailable")
+			}
+			return nil
+		}),
+	))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	if err := health.RunWith(ctx, server, manager.CloseAll); err != nil {
 		log.Fatal(err)

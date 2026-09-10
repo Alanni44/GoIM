@@ -17,6 +17,17 @@ type Event struct {
 // Store exposes the bounded unpublished batch protocol used by Publisher.
 type Store interface {
 	Claim(context.Context, int) (Batch, error)
+	Backlog(context.Context) (int, error)
+}
+
+// Backlog returns the complete unpublished event count without claiming or
+// locking any row, so it is safe for readiness/metrics sampling.
+func (r *Repository) Backlog(ctx context.Context) (int, error) {
+	var count int
+	if err := r.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM outbox_events WHERE published_at IS NULL").Scan(&count); err != nil {
+		return 0, fmt.Errorf("count unpublished outbox events: %w", err)
+	}
+	return count, nil
 }
 
 // Batch owns the transaction that protects its claimed events. Call Commit

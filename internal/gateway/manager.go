@@ -121,7 +121,8 @@ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
 // CloseAll terminates current WebSocket sessions so their normal lifecycle
 // unregisters presence before the Gateway process stops.
 func (m *Manager) CloseAll() {
-	for _, shard := range m.shards {
+	for index := range m.shards {
+		shard := &m.shards[index]
 		shard.mu.RLock()
 		connections := make([]*Connection, 0)
 		for _, userConnections := range shard.conns {

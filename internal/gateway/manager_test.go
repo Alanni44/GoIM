@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -29,6 +30,27 @@ func TestManagerUsesSixtyFourShards(t *testing.T) {
 	if got := len(manager.shards); got != 64 {
 		t.Fatalf("shards = %d, want 64", got)
 	}
+}
+
+// Run with -race: shutdown snapshots must lock the original shard, not copy
+// its mutex while Register updates the shard concurrently.
+func TestCloseAllConcurrentWithRegister(t *testing.T) {
+	manager := NewManager()
+	var workers sync.WaitGroup
+	workers.Add(2)
+	go func() {
+		defer workers.Done()
+		for i := range 100 {
+			_ = manager.Register(uint64(i+1), NewConnection(fmt.Sprintf("%d", i), newTestWire(), 1, realClock{}))
+		}
+	}()
+	go func() {
+		defer workers.Done()
+		for range 100 {
+			manager.CloseAll()
+		}
+	}()
+	workers.Wait()
 }
 
 func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {

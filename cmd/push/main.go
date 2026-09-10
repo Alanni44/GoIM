@@ -50,7 +50,17 @@ func run(service string) {
 	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second, metrics))
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- consumer.Run(ctx) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }))}
+	brokerAddresses := strings.Split(brokers, ",")
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(
+		observability.Bounded(time.Second, func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }),
+		observability.Bounded(time.Second, func(ctx context.Context) error {
+			conn, err := kafka.DialContext(ctx, "tcp", brokerAddresses[0])
+			if err != nil {
+				return err
+			}
+			return conn.Close()
+		}),
+	))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()
