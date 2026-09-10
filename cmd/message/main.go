@@ -16,6 +16,7 @@ import (
 	"goim/internal/config"
 	"goim/internal/health"
 	"goim/internal/message"
+	"goim/internal/observability"
 	"goim/internal/repository/mysql"
 )
 
@@ -43,17 +44,12 @@ func run(service string) {
 	if err != nil {
 		log.Fatalf("listen Message gRPC: %v", err)
 	}
+	metrics := observability.NewMetrics()
 	grpcServer := grpc.NewServer()
-	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db))))
+	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
 	grpcErrors := make(chan error, 1)
 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return db.PingContext(ctx) }))}
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()
 	log.Printf("%s Message gRPC listening on %s; health server listening on %s", service, c.Message.GRPCAddr, c.HTTPAddr)

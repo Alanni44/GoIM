@@ -5,6 +5,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"goim/internal/observability"
 	"goim/internal/transport/ws"
 )
 
@@ -29,8 +30,12 @@ type userGate struct{ token chan struct{} }
 // Manager stores live connections. Users are independently locked by one of 64
 // shards, so a hot user cannot serialize delivery for every other connected user.
 type Manager struct {
-	shards [managerShardCount]shard
+	shards  [managerShardCount]shard
+	metrics *observability.Metrics
 }
+
+// SetMetrics installs the metrics sink before the manager begins serving.
+func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
 
 func NewManager() *Manager {
 	manager := &Manager{}
@@ -101,6 +106,9 @@ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
 			continue
 		} else if errors.Is(err, ErrSlowConsumer) {
 			slowConsumerDisconnects.Add(1)
+			if m.metrics != nil {
+				m.metrics.SlowConsumerDisconnected()
+			}
 		}
 		m.unregisterIfSame(userID, conn)
 	}
@@ -108,6 +116,24 @@ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
 		return ErrNotConnected
 	}
 	return nil
+}
+
+// CloseAll terminates current WebSocket sessions so their normal lifecycle
+// unregisters presence before the Gateway process stops.
+func (m *Manager) CloseAll() {
+	for _, shard := range m.shards {
+		shard.mu.RLock()
+		connections := make([]*Connection, 0)
+		for _, userConnections := range shard.conns {
+			for _, connection := range userConnections {
+				connections = append(connections, connection)
+			}
+		}
+		shard.mu.RUnlock()
+		for _, connection := range connections {
+			connection.Close(NormalCloseCode, "gateway shutting down")
+		}
+	}
 }
 
 // unregisterIfSame prevents a stale delivery snapshot from deleting a newer

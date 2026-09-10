@@ -15,6 +15,7 @@ import (
 
 	"goim/internal/config"
 	"goim/internal/health"
+	"goim/internal/observability"
 	"goim/internal/outbox"
 	"goim/internal/repository/mysql"
 	"goim/internal/worker"
@@ -46,16 +47,11 @@ func run(service string) {
 	}
 	writer := &kafka.Writer{Addr: kafka.TCP(strings.Split(brokers, ",")...), RequiredAcks: kafka.RequireAll}
 	defer writer.Close()
-	publisher := outbox.NewPublisher(outbox.NewRepository(db), outbox.NewKafkaProducer(writer), 100)
+	metrics := observability.NewMetrics()
+	publisher := outbox.NewPublisher(outbox.NewRepository(db), outbox.NewKafkaProducer(writer), 100, metrics)
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- publisher.Run(ctx) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return db.PingContext(ctx) }))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()

@@ -17,6 +17,7 @@ import (
 
 	"goim/internal/config"
 	"goim/internal/health"
+	"goim/internal/observability"
 	"goim/internal/presence"
 	"goim/internal/push"
 	"goim/internal/worker"
@@ -45,16 +46,11 @@ func run(service string) {
 	}
 	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(brokers, ","), Topic: "im.message.created", GroupID: "goim-push"})
 	defer reader.Close()
-	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second))
+	metrics := observability.NewMetrics()
+	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second, metrics))
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- consumer.Run(ctx) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()

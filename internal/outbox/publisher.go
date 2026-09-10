@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/segmentio/kafka-go"
+	"goim/internal/observability"
 	"time"
 )
 
@@ -27,19 +28,27 @@ type Publisher struct {
 	producer     Producer
 	batchSize    int
 	pollInterval time.Duration
+	metrics      *observability.Metrics
 }
 
-func NewPublisher(store Store, producer Producer, batchSize int) *Publisher {
+func NewPublisher(store Store, producer Producer, batchSize int, metrics ...*observability.Metrics) *Publisher {
 	if batchSize < 1 {
 		batchSize = 100
 	}
-	return &Publisher{store: store, producer: producer, batchSize: batchSize, pollInterval: 200 * time.Millisecond}
+	var sink *observability.Metrics
+	if len(metrics) > 0 {
+		sink = metrics[0]
+	}
+	return &Publisher{store: store, producer: producer, batchSize: batchSize, pollInterval: 200 * time.Millisecond, metrics: sink}
 }
 
 func (p *Publisher) PublishOnce(ctx context.Context) error {
 	batch, err := p.store.Claim(ctx, p.batchSize)
 	if err != nil {
 		return err
+	}
+	if p.metrics != nil {
+		p.metrics.OutboxBacklog(len(batch.Events()))
 	}
 	defer batch.Rollback()
 	for _, event := range batch.Events() {

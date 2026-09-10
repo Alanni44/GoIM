@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"log"
 	"net"
@@ -20,7 +21,9 @@ import (
 	"goim/internal/gateway"
 	"goim/internal/health"
 	"goim/internal/message"
+	"goim/internal/observability"
 	"goim/internal/presence"
+	"goim/internal/ratelimit"
 )
 
 func main() { run("gateway") }
@@ -49,11 +52,14 @@ func run(service string) {
 	if jwtSecret == "" {
 		log.Fatal("GOIM_JWT_SECRET is required")
 	}
+	metrics := observability.NewMetrics()
 	manager := gateway.NewManager()
 	wsHandler := gateway.NewHandler(manager, auth.NewTokenManager(jwtSecret, 24*time.Hour), gateway.HandlerOptions{
 		MessageClient: messageClient,
 		Presence:      presence.NewRepository(presence.NewRedisStore(redisClient)),
 		GatewayID:     c.Gateway.AdvertiseAddr,
+		Metrics:       metrics,
+		Limiter:       ratelimit.NewRedis(redisClient, 100, time.Minute),
 	})
 	listener, err := net.Listen("tcp", c.Gateway.GRPCAddr)
 	if err != nil {
@@ -61,21 +67,15 @@ func run(service string) {
 	}
 	grpcServer := grpc.NewServer()
 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
-	go func() {
-		if err := grpcServer.Serve(listener); err != nil {
-			log.Printf("Gateway gRPC: %v", err)
-		}
-	}()
-	defer grpcServer.GracefulStop()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-		wsHandler.ServeHTTP(w, r)
-	})}
+	grpcErrors := make(chan error, 1)
+	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(wsHandler, metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
-	if err := health.Run(ctx, server); err != nil {
+	if err := health.RunWith(ctx, server, manager.CloseAll); err != nil {
 		log.Fatal(err)
+	}
+	grpcServer.GracefulStop()
+	if err := <-grpcErrors; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+		log.Printf("Gateway gRPC: %v", err)
 	}
 }

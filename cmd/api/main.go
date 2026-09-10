@@ -11,6 +11,7 @@ import (
 
 	"goim/internal/config"
 	"goim/internal/health"
+	"goim/internal/observability"
 )
 
 func main() { run("api") }
@@ -24,13 +25,7 @@ func run(service string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/healthz" {
-			http.NotFound(w, r)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	})}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), observability.NewMetrics(), observability.NewHealth())}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	if err := health.Run(ctx, server); err != nil {
 		log.Fatal(err)

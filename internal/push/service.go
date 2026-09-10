@@ -8,6 +8,7 @@ import (
 	"time"
 
 	imv1 "goim/api/proto/im/v1"
+	"goim/internal/observability"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -42,13 +43,18 @@ type Service struct {
 	routes  Routes
 	dialer  Dialer
 	timeout time.Duration
+	metrics *observability.Metrics
 }
 
-func NewService(routes Routes, dialer Dialer, timeout time.Duration) *Service {
+func NewService(routes Routes, dialer Dialer, timeout time.Duration, metrics ...*observability.Metrics) *Service {
 	if timeout <= 0 {
 		timeout = 3 * time.Second
 	}
-	return &Service{routes: routes, dialer: dialer, timeout: timeout}
+	var sink *observability.Metrics
+	if len(metrics) > 0 {
+		sink = metrics[0]
+	}
+	return &Service{routes: routes, dialer: dialer, timeout: timeout, metrics: sink}
 }
 
 // Handle intentionally does not suppress duplicate message IDs: publisher and
@@ -69,7 +75,13 @@ func (s *Service) Handle(ctx context.Context, event MessageCreated) error {
 		err = s.dialer.Deliver(deliveryCtx, address, recipientID, &imv1.DeliverMessageRequest{MessageId: event.MessageID, ConversationId: event.ConversationID, Sequence: event.Sequence, SenderId: event.SenderID, RecipientId: recipientID, Content: event.Content})
 		cancel()
 		if err != nil {
+			if s.metrics != nil {
+				s.metrics.PushFailed()
+			}
 			return fmt.Errorf("deliver message %d to recipient %d: %w", event.MessageID, recipientID, err)
+		}
+		if s.metrics != nil {
+			s.metrics.PushDelivered()
 		}
 	}
 	return nil

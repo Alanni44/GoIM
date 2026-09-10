@@ -11,10 +11,21 @@ const gracefulShutdownTimeout = 5 * time.Second
 
 // Run runs server until ctx is cancelled and waits for graceful shutdown.
 func Run(ctx context.Context, server *http.Server) error {
-	return run(ctx, server, gracefulShutdownTimeout)
+	return RunWith(ctx, server, nil)
+}
+
+// RunWith runs server and invokes stopping after cancellation, before waiting
+// for the HTTP server to drain. Callers use it to close long-lived upgraded
+// connections so Shutdown can join their handlers.
+func RunWith(ctx context.Context, server *http.Server, stopping func()) error {
+	return runWith(ctx, server, gracefulShutdownTimeout, stopping)
 }
 
 func run(ctx context.Context, server *http.Server, shutdownTimeout time.Duration) error {
+	return runWith(ctx, server, shutdownTimeout, nil)
+}
+
+func runWith(ctx context.Context, server *http.Server, shutdownTimeout time.Duration, stopping func()) error {
 	serveErrs := make(chan error, 1)
 	go func() {
 		serveErrs <- server.ListenAndServe()
@@ -27,6 +38,9 @@ func run(ctx context.Context, server *http.Server, shutdownTimeout time.Duration
 		}
 		return err
 	case <-ctx.Done():
+		if stopping != nil {
+			stopping()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 		defer cancel()
 		shutdownErr := server.Shutdown(shutdownCtx)

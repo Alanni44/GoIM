@@ -14,6 +14,7 @@ import (
 
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
+	"goim/internal/observability"
 	"goim/internal/presence"
 	transportws "goim/internal/transport/ws"
 )
@@ -39,6 +40,10 @@ type HandlerOptions struct {
 	Presence          presence.Repository
 	GatewayID         string
 	PresenceTTL       time.Duration
+	Metrics           *observability.Metrics
+	Limiter           interface {
+		Allow(context.Context, uint64) (bool, error)
+	}
 }
 
 // NewHandler builds the authenticated WebSocket endpoint. It uses the same
@@ -65,6 +70,10 @@ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOp
 	if options.PresenceTTL <= 0 {
 		options.PresenceTTL = defaultPresenceTTL
 	}
+	if options.Metrics == nil {
+		options.Metrics = observability.NewMetrics()
+	}
+	manager.SetMetrics(options.Metrics)
 	return &handler{
 		manager:  manager,
 		verifier: verifier,
@@ -111,7 +120,8 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		_ = websocketConnection.Close()
 		return
 	}
-	defer h.manager.UnregisterConnection(userID, connection)
+	h.options.Metrics.ConnectionOpened()
+	defer func() { h.options.Metrics.ConnectionClosed(); h.manager.UnregisterConnection(userID, connection) }()
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
 	if h.options.Presence != nil {
@@ -179,7 +189,15 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
 		return nil
 	}
 	if h.options.MessageClient == nil {
+		h.options.Metrics.SendRejected()
 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
+	}
+	if h.options.Limiter != nil {
+		allowed, err := h.options.Limiter.Allow(ctx, userID)
+		if err != nil || !allowed {
+			h.options.Metrics.SendRejected()
+			return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: err != nil})
+		}
 	}
 	rpcCtx, cancel := context.WithTimeout(ctx, h.options.MessageTimeout)
 	defer cancel()
@@ -190,8 +208,10 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
 		Content:         frame.Content,
 	})
 	if err != nil {
+		h.options.Metrics.SendRejected()
 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
 	}
+	h.options.Metrics.SendAccepted()
 	return connection.Enqueue(transportws.MessageFrame{
 		Type:            transportws.TypeACK,
 		ClientMessageID: frame.ClientMessageID,
