@@ -8,10 +8,15 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"goim/internal/auth"
 	"goim/internal/config"
+	"goim/internal/conversation"
 	"goim/internal/health"
 	"goim/internal/observability"
+	"goim/internal/repository/mysql"
+	"goim/internal/transport/httpapi"
 )
 
 func main() { run("api") }
@@ -25,7 +30,26 @@ func run(service string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), observability.NewMetrics(), observability.NewHealth())}
+	dsn := os.Getenv("GOIM_MYSQL_DSN")
+	if dsn == "" {
+		log.Fatal("GOIM_MYSQL_DSN is required")
+	}
+	db, err := mysql.Open(dsn)
+	if err != nil {
+		log.Fatalf("open API database: %v", err)
+	}
+	defer db.Close()
+	jwtSecret := os.Getenv("GOIM_JWT_SECRET")
+	if jwtSecret == "" {
+		log.Fatal("GOIM_JWT_SECRET is required")
+	}
+	tokens := auth.NewTokenManager(jwtSecret, 24*time.Hour)
+	authService := auth.NewService(mysql.NewUserRepository(db), tokens)
+	conversationService := conversation.NewService(mysql.NewConversationMemberRepository(db))
+	router := httpapi.NewRouter(authService, tokens, nil, conversationService)
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(router, observability.NewMetrics(), observability.NewHealthWithProbes(
+		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
+	))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	if err := health.Run(ctx, server); err != nil {
 		log.Fatal(err)

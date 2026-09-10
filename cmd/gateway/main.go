@@ -19,12 +19,14 @@ import (
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
 	"goim/internal/config"
+	"goim/internal/conversation"
 	"goim/internal/gateway"
 	"goim/internal/health"
 	"goim/internal/message"
 	"goim/internal/observability"
 	"goim/internal/presence"
 	"goim/internal/ratelimit"
+	"goim/internal/repository/mysql"
 )
 
 func main() { run("gateway") }
@@ -53,14 +55,24 @@ func run(service string) {
 	if jwtSecret == "" {
 		log.Fatal("GOIM_JWT_SECRET is required")
 	}
+	dsn := os.Getenv("GOIM_MYSQL_DSN")
+	if dsn == "" {
+		log.Fatal("GOIM_MYSQL_DSN is required")
+	}
+	db, err := mysql.Open(dsn)
+	if err != nil {
+		log.Fatalf("open Gateway database: %v", err)
+	}
+	defer db.Close()
 	metrics := observability.NewMetrics()
 	manager := gateway.NewManager()
 	wsHandler := gateway.NewHandler(manager, auth.NewTokenManager(jwtSecret, 24*time.Hour), gateway.HandlerOptions{
-		MessageClient: messageClient,
-		Presence:      presence.NewRepository(presence.NewRedisStore(redisClient)),
-		GatewayID:     c.Gateway.AdvertiseAddr,
-		Metrics:       metrics,
-		Limiter:       ratelimit.NewRedis(redisClient, 100, time.Minute),
+		MessageClient:       messageClient,
+		ConversationService: conversation.NewService(mysql.NewConversationMemberRepository(db)),
+		Presence:            presence.NewRepository(presence.NewRedisStore(redisClient)),
+		GatewayID:           c.Gateway.AdvertiseAddr,
+		Metrics:             metrics,
+		Limiter:             ratelimit.NewRedis(redisClient, 100, time.Minute),
 	})
 	listener, err := net.Listen("tcp", c.Gateway.GRPCAddr)
 	if err != nil {

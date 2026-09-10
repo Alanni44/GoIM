@@ -15,9 +15,8 @@ are JSON with `code` and `message`; unauthenticated requests return 401.
 | `POST /v1/groups` | `member_ids` | 201 `{conversation:{id,type}}` |
 | `POST /v1/groups/{id}/members` | `user_id` | 204 |
 
-`cmd/api` currently exposes health only; the HTTP contract above is implemented
-by `internal/transport/httpapi.NewRouter` when an application wires its auth and
-conversation services.
+`cmd/api` wires the auth and conversation services to MySQL and exposes this
+HTTP contract in the integration Compose profile.
 
 ## WebSocket
 
@@ -29,7 +28,7 @@ unknown fields and have these JSON fields: `type`, `client_message_id`,
 | --- | --- | --- |
 | `SEND` | `client_message_id`, nonzero `conversation_id`, nonblank `content` | Persists through MessageService; emits `ACK` or retryable `ERROR`. |
 | `PING` | none | emits `PONG`. |
-| `SYNC` | nonzero `conversation_id`; `after_sequence` optional | Validated but not implemented by the current handler. |
+| `SYNC` | nonzero `conversation_id`; `after_sequence` optional | Streams each authorized historical message with `sequence > after_sequence` as an ascending `MESSAGE` frame. A non-member receives a non-retryable `ERROR`. |
 
 Server frames have `type`, `client_message_id`, `conversation_id`, `message_id`,
 `sequence`, `sender_id`, `content`, and `retryable`. `ACK` identifies the accepted
@@ -57,4 +56,6 @@ deduplicate delivered `MESSAGE` frames by `message_id`; the load tool reports
 observed duplicates. Online delivery is best-effort after persistence: presence
 can expire, a gateway can disconnect, or delivery can be retried. There is no
 exactly-once delivery guarantee, no global ordering across conversations, and no
-implemented WebSocket `SYNC` guarantee in the current code.
+implemented WebSocket `SYNC` guarantee beyond a single authorized, ascending
+history response. Clients should page with `after_sequence` and deduplicate by
+`message_id` when reconnecting.

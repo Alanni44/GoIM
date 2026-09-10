@@ -46,6 +46,10 @@ services:
     build: ..
     command: ["go", "run", "./cmd/api", "-config", "/app/config.yaml"]
     volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+    environment:
+      GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+      GOIM_JWT_SECRET: integration-only-secret
+    ports: ["8080:8080"]
     profiles: ["integration"]
     depends_on:
       migrate:
@@ -57,6 +61,7 @@ services:
     environment:
       GOIM_REDIS_ADDR: redis:6379
       GOIM_JWT_SECRET: integration-only-secret
+      GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
     ports: ["8081:8080", "9090:9090"]
     profiles: ["integration"]
     depends_on: [redis, message]
@@ -67,6 +72,7 @@ services:
     environment:
       GOIM_REDIS_ADDR: redis:6379
       GOIM_JWT_SECRET: integration-only-secret
+      GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
     ports: ["8082:8080", "9092:9090"]
     profiles: ["integration"]
     depends_on: [redis, message]

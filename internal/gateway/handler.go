@@ -14,6 +14,7 @@ import (
 
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
+	"goim/internal/conversation"
 	"goim/internal/observability"
 	"goim/internal/presence"
 	transportws "goim/internal/transport/ws"
@@ -29,19 +30,20 @@ const (
 
 // HandlerOptions controls per-client resource limits and the heartbeat policy.
 type HandlerOptions struct {
-	OutboundCapacity  int
-	MaxContentBytes   int
-	IdleTimeout       time.Duration
-	HeartbeatInterval time.Duration
-	Clock             Clock
-	CheckOrigin       func(*http.Request) bool
-	MessageClient     imv1.MessageServiceClient
-	MessageTimeout    time.Duration
-	Presence          presence.Repository
-	GatewayID         string
-	PresenceTTL       time.Duration
-	Metrics           *observability.Metrics
-	Limiter           interface {
+	OutboundCapacity    int
+	MaxContentBytes     int
+	IdleTimeout         time.Duration
+	HeartbeatInterval   time.Duration
+	Clock               Clock
+	CheckOrigin         func(*http.Request) bool
+	MessageClient       imv1.MessageServiceClient
+	ConversationService *conversation.Service
+	MessageTimeout      time.Duration
+	Presence            presence.Repository
+	GatewayID           string
+	PresenceTTL         time.Duration
+	Metrics             *observability.Metrics
+	Limiter             interface {
 		Allow(context.Context, uint64) (bool, error)
 	}
 }
@@ -185,6 +187,9 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
 	if frame.Type == transportws.TypePing {
 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypePong})
 	}
+	if frame.Type == transportws.TypeSync {
+		return h.sync(ctx, userID, connection, frame)
+	}
 	if frame.Type != transportws.TypeSend {
 		return nil
 	}
@@ -218,6 +223,31 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
 		MessageID:       response.GetMessageId(),
 		Sequence:        response.GetSequence(),
 	})
+}
+
+// sync emits the caller's authorized conversation history as normal MESSAGE
+// frames. ListMessages enforces membership and returns ascending sequences.
+func (h *handler) sync(ctx context.Context, userID uint64, connection *Connection, frame transportws.Frame) error {
+	if h.options.ConversationService == nil {
+		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ConversationID: frame.ConversationID, Retryable: true})
+	}
+	messages, err := h.options.ConversationService.ListMessages(ctx, userID, frame.ConversationID, frame.AfterSequence, 100)
+	if err != nil {
+		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ConversationID: frame.ConversationID, Retryable: false})
+	}
+	for _, message := range messages {
+		if err := connection.Enqueue(transportws.MessageFrame{
+			Type:           transportws.TypeMessage,
+			ConversationID: message.ConversationID,
+			MessageID:      message.ID,
+			Sequence:       message.Sequence,
+			SenderID:       message.SenderID,
+			Content:        message.Content,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (h *handler) userID(request *http.Request) (uint64, bool) {

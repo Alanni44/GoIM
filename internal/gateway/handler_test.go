@@ -16,6 +16,7 @@ import (
 
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
+	"goim/internal/conversation"
 	transportws "goim/internal/transport/ws"
 )
 
@@ -150,10 +151,73 @@ func TestSendFrameWritesRetryableErrorWhenMessageServiceFails(t *testing.T) {
 	}
 }
 
+func TestSyncFrameStreamsAuthorizedHistoryInSequenceOrder(t *testing.T) {
+	tokens := auth.NewTokenManager("test-secret", time.Hour)
+	token, err := tokens.Issue(7)
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+	history := &syncConversationRepository{messages: []conversation.Message{
+		{ID: 12, ConversationID: 9, Sequence: 2, SenderID: 8, Content: "second"},
+		{ID: 11, ConversationID: 9, Sequence: 1, SenderID: 7, Content: "first"},
+	}}
+	server := httptest.NewServer(NewHandler(NewManager(), tokens, HandlerOptions{
+		CheckOrigin:         func(*http.Request) bool { return true },
+		ConversationService: conversation.NewService(history),
+	}))
+	defer server.Close()
+
+	conn := dialGateway(t, server.URL, token)
+	defer conn.Close()
+	if err := conn.WriteJSON(transportws.Frame{Type: transportws.TypeSync, ConversationID: 9}); err != nil {
+		t.Fatalf("WriteJSON() error = %v", err)
+	}
+	for _, want := range []struct {
+		sequence uint64
+		content  string
+	}{{1, "first"}, {2, "second"}} {
+		var frame transportws.MessageFrame
+		if err := conn.ReadJSON(&frame); err != nil {
+			t.Fatalf("ReadJSON() error = %v", err)
+		}
+		if frame.Type != transportws.TypeMessage || frame.Sequence != want.sequence || frame.Content != want.content || frame.ConversationID != 9 {
+			t.Fatalf("frame = %#v, want ordered history message sequence=%d content=%q", frame, want.sequence, want.content)
+		}
+	}
+}
+
 type fakeMessageClient struct {
 	response *imv1.SendMessageResponse
 	err      error
 	request  *imv1.SendMessageRequest
+}
+
+type syncConversationRepository struct {
+	messages []conversation.Message
+}
+
+func (*syncConversationRepository) FindOrCreateDirect(context.Context, string, uint64, uint64) (conversation.Conversation, error) {
+	return conversation.Conversation{}, errors.New("not implemented")
+}
+
+func (*syncConversationRepository) CreateGroup(context.Context, uint64, []uint64) (conversation.Conversation, error) {
+	return conversation.Conversation{}, errors.New("not implemented")
+}
+
+func (*syncConversationRepository) Conversation(context.Context, uint64) (conversation.Conversation, error) {
+	return conversation.Conversation{}, errors.New("not implemented")
+}
+
+func (*syncConversationRepository) MemberRole(context.Context, uint64, uint64) (conversation.Role, error) {
+	return conversation.RoleMember, nil
+}
+
+func (*syncConversationRepository) AddMember(context.Context, uint64, uint64, conversation.Role) error {
+	return errors.New("not implemented")
+}
+
+func (r *syncConversationRepository) ListMessages(context.Context, uint64, uint64, int) ([]conversation.Message, error) {
+	return append([]conversation.Message(nil), r.messages...), nil
 }
 
 func (f *fakeMessageClient) SendMessage(_ context.Context, request *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {

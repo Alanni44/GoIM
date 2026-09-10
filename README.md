@@ -40,7 +40,6 @@ When those prerequisites are available, start the profile explicitly:
 docker compose -f deploy/docker-compose.yml --profile integration up --build
 ```
 
-Then set `GOIM_GATEWAY_1_WS`, `GOIM_GATEWAY_2_WS`, `GOIM_SENDER_TOKEN`,
-`GOIM_RECIPIENT_TOKEN`, `GOIM_HISTORY_URL`, and `GOIM_CONVERSATION_ID`, and run
+Then set `GOIM_API_URL`, `GOIM_GATEWAY_1_WS`, and `GOIM_GATEWAY_2_WS`, and run
 `make test-integration`. This document makes no claim that the external Docker
 demonstration has been run or succeeded.

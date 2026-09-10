@@ -20,10 +20,10 @@ and `gateway-2`. Their advertised gRPC identities are respectively
 `gateway-1:9090` and `gateway-2:9090`; this prevents presence routing from
 collapsing both instances onto a single address.
 
-The integration acceptance test is intentionally external: it consumes already
-created users/tokens/conversation IDs and checks cross-gateway ACK/delivery plus
-ordered HTTP history for an offline recipient. It is skipped unless its `GOIM_*`
-environment is supplied. The current `SYNC` client frame validates at the gateway
-but has no server implementation, so offline synchronization is presently tested
-against `GET /v1/conversations/{id}/messages` rather than asserted as a WebSocket
-feature.
+The integration acceptance test is intentionally external: it registers and logs
+in two users through the API, creates their direct conversation, then checks
+cross-gateway ACK/delivery plus ordered HTTP and WebSocket history for an offline
+recipient. It is skipped unless its endpoint `GOIM_*` environment is supplied.
+The API and every gateway use the same MySQL data: the API exposes HTTP history,
+while an authenticated `SYNC` frame streams the same membership-authorized,
+ascending history as `MESSAGE` frames.
