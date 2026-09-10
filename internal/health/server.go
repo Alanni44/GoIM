@@ -38,12 +38,17 @@ func runWith(ctx context.Context, server *http.Server, shutdownTimeout time.Dura
 		}
 		return err
 	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer cancel()
+		admissionClosed := make(chan struct{})
+		server.RegisterOnShutdown(func() { close(admissionClosed) })
+		shutdownDone := make(chan error, 1)
+		go func() { shutdownDone <- server.Shutdown(shutdownCtx) }()
+		<-admissionClosed
 		if stopping != nil {
 			stopping()
 		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-		defer cancel()
-		shutdownErr := server.Shutdown(shutdownCtx)
+		shutdownErr := <-shutdownDone
 		serveErr := <-serveErrs
 		if shutdownErr != nil {
 			return shutdownErr

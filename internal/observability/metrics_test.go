@@ -24,7 +24,7 @@ func TestMetricsRecordsCriticalTransitions(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("metrics status = %d, want %d", recorder.Code, http.StatusOK)
 	}
-	for _, name := range []string{"gateway_connections_active 0", "gateway_connections_opened_total 1", "gateway_connections_closed_total 1", "gateway_send_accepted_total 1", "gateway_send_rejected_total 1", "message_transaction_duration_seconds_count 1", "outbox_backlog 4", "push_delivery_success_total 1", "push_delivery_failure_total 1", "gateway_slow_consumer_disconnects_total 1", "go_goroutines", "go_memstats_heap_alloc_bytes"} {
+	for _, name := range []string{"gateway_connections_active 0", "gateway_connections_opened_total 1", "gateway_connections_closed_total 1", "gateway_send_accepted_total 1", "gateway_send_rejected_total 1", "message_transaction_duration_seconds_bucket{le=\"0.025\"} 1", "message_transaction_duration_seconds_bucket{le=\"+Inf\"} 1", "message_transaction_duration_seconds_count 1", "outbox_backlog 4", "push_delivery_success_total 1", "push_delivery_failure_total 1", "gateway_slow_consumer_disconnects_total 1", "go_goroutines", "go_memstats_heap_alloc_bytes"} {
 		if !strings.Contains(recorder.Body.String(), name) {
 			t.Errorf("metrics response missing %q:\n%s", name, recorder.Body.String())
 		}

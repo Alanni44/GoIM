@@ -89,6 +89,16 @@ func TestShutdownAndWaitDrainsUnregisterCleanup(t *testing.T) {
 	}
 }
 
+func TestShutdownAndWaitRejectsLateRegistration(t *testing.T) {
+	manager := NewManager()
+	if err := manager.ShutdownAndWait(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.Register(9, NewConnection("late", newTestWire(), 1, realClock{})); !errors.Is(err, ErrShuttingDown) {
+		t.Fatalf("Register() error = %v, want ErrShuttingDown", err)
+	}
+}
+
 func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {
 	manager := NewManager()
 	slowWire := newBlockingCloseWire()

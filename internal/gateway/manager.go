@@ -16,6 +16,7 @@ var (
 	ErrNotConnected      = errors.New("user is not connected")
 	ErrAlreadyConnected  = errors.New("connection is already registered")
 	ErrInvalidConnection = errors.New("invalid connection")
+	ErrShuttingDown      = errors.New("gateway is shutting down")
 
 	slowConsumerDisconnects atomic.Uint64
 )
@@ -31,9 +32,12 @@ type userGate struct{ token chan struct{} }
 // Manager stores live connections. Users are independently locked by one of 64
 // shards, so a hot user cannot serialize delivery for every other connected user.
 type Manager struct {
-	shards  [managerShardCount]shard
-	metrics *observability.Metrics
-	cleanup sync.WaitGroup
+	shards      [managerShardCount]shard
+	metrics     *observability.Metrics
+	lifecycleMu sync.Mutex
+	draining    bool
+	active      int
+	drained     chan struct{}
 }
 
 // SetMetrics installs the metrics sink before the manager begins serving.
@@ -51,6 +55,11 @@ func NewManager() *Manager {
 func (m *Manager) Register(userID uint64, conn *Connection) error {
 	if userID == 0 || conn == nil || conn.ID() == "" {
 		return ErrInvalidConnection
+	}
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
+	if m.draining {
+		return ErrShuttingDown
 	}
 	for {
 		gate := m.gateFor(userID)
@@ -73,6 +82,7 @@ func (m *Manager) Register(userID uint64, conn *Connection) error {
 			return ErrAlreadyConnected
 		}
 		connections[conn.ID()] = conn
+		m.active++
 		shard.mu.Unlock()
 		gate.token <- struct{}{}
 		return nil
@@ -146,6 +156,11 @@ func (m *Manager) ShutdownAndWait(ctx context.Context) error {
 		userID uint64
 		conn   *Connection
 	}
+	m.lifecycleMu.Lock()
+	m.draining = true
+	if m.active > 0 && m.drained == nil {
+		m.drained = make(chan struct{})
+	}
 	var entries []entry
 	for index := range m.shards {
 		shard := &m.shards[index]
@@ -157,12 +172,20 @@ func (m *Manager) ShutdownAndWait(ctx context.Context) error {
 		}
 		shard.mu.RUnlock()
 	}
+	m.lifecycleMu.Unlock()
 	for _, item := range entries {
 		item.conn.Close(NormalCloseCode, "gateway shutting down")
 		m.unregisterIfSame(item.userID, item.conn)
 	}
-	done := make(chan struct{})
-	go func() { m.cleanup.Wait(); close(done) }()
+	m.lifecycleMu.Lock()
+	done := m.drained
+	if m.active == 0 {
+		done = nil
+	}
+	m.lifecycleMu.Unlock()
+	if done == nil {
+		return nil
+	}
 	select {
 	case <-done:
 		return nil
@@ -203,19 +226,27 @@ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
 		}
 		shard.mu.Unlock()
 		if last {
-			m.cleanup.Add(1)
 			go func() {
-				defer m.cleanup.Done()
 				conn.unregistered(true)
 				m.releaseFinalGate(userID, gate)
+				m.completeLifecycle()
 			}()
 			return true
 		}
 		gate.token <- struct{}{}
-		m.cleanup.Add(1)
-		go func() { defer m.cleanup.Done(); conn.unregistered(false) }()
+		go func() { conn.unregistered(false); m.completeLifecycle() }()
 		return false
 	}
+}
+
+func (m *Manager) completeLifecycle() {
+	m.lifecycleMu.Lock()
+	m.active--
+	if m.draining && m.active == 0 && m.drained != nil {
+		close(m.drained)
+		m.drained = nil
+	}
+	m.lifecycleMu.Unlock()
 }
 
 // SlowConsumerDisconnectsTotal is the gateway_slow_consumer_disconnects_total

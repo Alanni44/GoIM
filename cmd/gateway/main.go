@@ -81,7 +81,13 @@ func run(service string) {
 		}),
 	))}
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
-	if err := health.RunWith(ctx, server, func() { _ = manager.ShutdownAndWait(context.Background()) }); err != nil {
+	if err := health.RunWith(ctx, server, func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := manager.ShutdownAndWait(drainCtx); err != nil {
+			log.Printf("Gateway drain: %v", err)
+		}
+	}); err != nil {
 		log.Fatal(err)
 	}
 	grpcServer.GracefulStop()
