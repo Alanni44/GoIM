@@ -10,9 +10,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
+
 	"goim/internal/auth"
 	"goim/internal/transport/httpapi"
 )
+
+func TestNewRouterReturnsGinEngine(t *testing.T) {
+	router, _ := newRouter(t)
+	if _, ok := any(router).(*gin.Engine); !ok {
+		t.Fatalf("router type = %T, want *gin.Engine", router)
+	}
+}
 
 func TestAuthRejectsOversizedBodiesIncludingChunkedAndTrailingBytes(t *testing.T) {
 	for _, endpoint := range []string{"register", "login"} {
@@ -116,19 +125,28 @@ func TestRequireUserAddsNumericPrincipalToContext(t *testing.T) {
 		t.Fatalf("issue token: %v", err)
 	}
 	var receivedUserID uint64
-	handler := httpapi.RequireUser(tokens, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var ok bool
-		receivedUserID, ok = auth.UserIDFromContext(r.Context())
+	engine := gin.New()
+	engine.GET("/v1/me", httpapi.RequireUser(tokens), func(c *gin.Context) {
+		value, ok := c.Get("user_id")
 		if !ok {
+			t.Fatal("Gin context did not contain user_id")
+		}
+		ginUserID, ok := value.(uint64)
+		if !ok || ginUserID != 42 {
+			t.Fatalf("Gin user ID = %#v, want uint64(42)", value)
+		}
+		var contextOK bool
+		receivedUserID, contextOK = auth.UserIDFromContext(c.Request.Context())
+		if !contextOK {
 			t.Fatal("UserIDFromContext() did not return a principal")
 		}
-		w.WriteHeader(http.StatusNoContent)
-	}))
+		c.Status(http.StatusNoContent)
+	})
 	req := newJSONRequest("GET", "/v1/me", "")
 	req.Header.Set("Authorization", "Bearer "+token)
 	rr := httptest.NewRecorder()
 
-	handler.ServeHTTP(rr, req)
+	engine.ServeHTTP(rr, req)
 
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("protected status = %d, want %d", rr.Code, http.StatusNoContent)
@@ -138,18 +156,18 @@ func TestRequireUserAddsNumericPrincipalToContext(t *testing.T) {
 	}
 }
 
-func newRouter(t *testing.T) (http.Handler, *auth.Service) {
+func newRouter(t *testing.T) (*gin.Engine, *auth.Service) {
 	t.Helper()
 	users := &memoryUsers{}
 	tokens := auth.NewTokenManager("test-signing-key", time.Hour)
 	service := auth.NewService(users, tokens)
-	return httpapi.NewRouter(service, tokens, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := auth.UserIDFromContext(r.Context()); !ok {
-			t.Error(w, "principal missing", http.StatusInternalServerError)
+	return httpapi.NewRouter(service, tokens, func(c *gin.Context) {
+		if _, ok := auth.UserIDFromContext(c.Request.Context()); !ok {
+			c.String(http.StatusInternalServerError, "principal missing")
 			return
 		}
-		w.WriteHeader(http.StatusNoContent)
-	})), service
+		c.Status(http.StatusNoContent)
+	}), service
 }
 
 func newJSONRequest(method, path, body string) *http.Request {
