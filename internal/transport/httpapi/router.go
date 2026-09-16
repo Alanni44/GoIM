@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -12,6 +14,9 @@ import (
 
 func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.HandlerFunc, conversations ...*conversation.Service) *gin.Engine {
 	engine := gin.New()
+	engine.HandleMethodNotAllowed = true
+	engine.RedirectTrailingSlash = false
+	engine.Use(serveMuxPathNormalization)
 	v1 := engine.Group("/v1")
 	if service != nil {
 		handler := &authHandler{service: service}
@@ -30,6 +35,39 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 		v1.POST("/groups/:id/members", RequireUser(tokens), legacyPathValues, gin.WrapF(groupHandler.addMember))
 	}
 	return engine
+}
+
+func serveMuxPathNormalization(c *gin.Context) {
+	if c.Request.Method == http.MethodConnect {
+		return
+	}
+	escapedPath := c.Request.URL.EscapedPath()
+	cleanedPath := cleanServeMuxPath(escapedPath)
+	if cleanedPath == escapedPath {
+		return
+	}
+	c.Redirect(http.StatusTemporaryRedirect, (&url.URL{
+		Path:     cleanedPath,
+		RawQuery: c.Request.URL.RawQuery,
+	}).String())
+	c.Abort()
+}
+
+func cleanServeMuxPath(requestPath string) string {
+	if requestPath == "" {
+		return "/"
+	}
+	if requestPath[0] != '/' {
+		requestPath = "/" + requestPath
+	}
+	cleanedPath := path.Clean(requestPath)
+	if requestPath[len(requestPath)-1] == '/' && cleanedPath != "/" {
+		if len(requestPath) == len(cleanedPath)+1 && strings.HasPrefix(requestPath, cleanedPath) {
+			return requestPath
+		}
+		return cleanedPath + "/"
+	}
+	return cleanedPath
 }
 
 func legacyPathValues(c *gin.Context) {

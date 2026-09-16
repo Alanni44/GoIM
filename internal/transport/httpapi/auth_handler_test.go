@@ -23,6 +23,45 @@ func TestNewRouterReturnsGinEngine(t *testing.T) {
 	}
 }
 
+func TestNewRouterPreservesServeMuxRouteNormalization(t *testing.T) {
+	router, _ := newRouter(t)
+	baseline := http.NewServeMux()
+	baseline.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+
+	for _, testCase := range []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{name: "method not allowed", method: http.MethodGet, path: "/v1/auth/login"},
+		{name: "trailing slash", method: http.MethodPost, path: "/v1/auth/login/"},
+		{name: "duplicate slash", method: http.MethodPost, path: "/v1/auth//login"},
+		{name: "dot segment", method: http.MethodPost, path: "/v1/auth/./login"},
+		{name: "parent segment", method: http.MethodPost, path: "/v1/auth/example/../login"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			request := httptest.NewRequest(testCase.method, testCase.path, nil)
+			want := httptest.NewRecorder()
+			baseline.ServeHTTP(want, request)
+
+			got := httptest.NewRecorder()
+			router.ServeHTTP(got, request)
+
+			if got.Code != want.Code {
+				t.Fatalf("%s %s status = %d, want ServeMux status %d", testCase.method, testCase.path, got.Code, want.Code)
+			}
+			if got.Header().Get("Allow") != want.Header().Get("Allow") {
+				t.Fatalf("%s %s Allow = %q, want %q", testCase.method, testCase.path, got.Header().Get("Allow"), want.Header().Get("Allow"))
+			}
+			if got.Header().Get("Location") != want.Header().Get("Location") {
+				t.Fatalf("%s %s Location = %q, want %q", testCase.method, testCase.path, got.Header().Get("Location"), want.Header().Get("Location"))
+			}
+		})
+	}
+}
+
 func TestAuthRejectsOversizedBodiesIncludingChunkedAndTrailingBytes(t *testing.T) {
 	for _, endpoint := range []string{"register", "login"} {
 		for _, chunked := range []bool{false, true} {
