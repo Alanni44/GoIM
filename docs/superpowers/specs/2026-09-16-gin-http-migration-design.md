@@ -1,79 +1,68 @@
-# Gin HTTP Migration Design
+# Gin HTTP 迁移设计
 
-## Goal
+## 目标
 
-Migrate every inbound HTTP service from direct standard-library routing to Gin
-while preserving all public HTTP and WebSocket behavior. The scope covers API,
-Gateway, Push, Message, and Outbox. gRPC, Kafka, persistence, and worker
-behavior are not part of this migration.
+将所有入站 HTTP 服务从直接使用标准库路由迁移到 Gin，同时保持所有对外 HTTP
+与 WebSocket 行为不变。本次范围包括 API、Gateway、Push、Message 和 Outbox。
+gRPC、Kafka、持久化与 Worker 行为不在本次迁移范围内。
 
-## Compatibility Contract
+## 兼容性约定
 
-The migration must preserve existing paths, methods, status codes, JSON request
-and response bodies, authentication rules, and WebSocket upgrade behavior.
+迁移必须保持现有路径、方法、状态码、JSON 请求与响应体、鉴权规则以及
+WebSocket 升级行为不变。
 
-- REST endpoints remain under `/v1`.
-- Operational endpoints remain `/healthz` and `/metrics`.
-- Unknown paths remain `404`.
-- Bearer-token failures remain `401` with the existing error envelope.
-- The Gateway keeps Gorilla WebSocket, including its connection lifecycle,
-  rate limiting, heartbeat, presence, and delivery behavior.
+- REST 接口继续位于 `/v1` 下。
+- 运维接口继续为 `/healthz` 和 `/metrics`。
+- 未匹配路径继续返回 `404`。
+- Bearer Token 校验失败继续返回 `401` 和现有错误结构。
+- Gateway 继续使用 Gorilla WebSocket，并保留连接生命周期、限流、心跳、在线
+  状态及消息投递行为。
 
-## Architecture
+## 架构
 
-Add Gin as the HTTP routing and middleware framework. Each service owns a
-`*gin.Engine` that registers its public routes and operational routes.
+新增 Gin 作为 HTTP 路由与中间件框架。每个服务各自持有一个 `*gin.Engine`，
+在其中注册公开路由和运维路由。
 
-The standard-library `http.Server` remains as Gin's transport host. It retains
-the existing address, timeout, graceful-shutdown, and lifecycle behavior; this
-is Gin's normal integration point rather than a second routing layer.
+标准库 `http.Server` 保留为 Gin 的传输层宿主，继续使用原有监听地址、超时、
+优雅停机和生命周期管理。这是 Gin 的常规集成方式，而不是额外保留一层路由。
 
-## Components
+## 组件设计
 
 ### API
 
-`httpapi.NewRouter` returns a `*gin.Engine`. It owns the `/v1` route group and
-registers authentication, conversation, group, and optional protected routes.
-Handlers receive `*gin.Context` and use Gin for JSON responses and request
-binding.
+`httpapi.NewRouter` 改为返回 `*gin.Engine`，负责 `/v1` 路由组，并注册认证、
+会话、群组和可选受保护路由。处理器接收 `*gin.Context`，用 Gin 完成 JSON
+响应和请求绑定。
 
-The authentication middleware validates `Authorization: Bearer <token>`. On
-success it stores the user ID in both Gin context and the Go request context so
-existing application services continue to receive the current principal. On
-failure it writes the existing unauthenticated error response and aborts the
-request.
+认证中间件校验 `Authorization: Bearer <token>`。成功时，它会将用户 ID 同时
+写入 Gin 上下文和 Go 请求上下文，保证现有应用服务仍能取得当前用户。失败时，
+中间件写出原有的未认证错误响应并中止请求。
 
-### Operations
+### 运维接口
 
-Observability exposes `/healthz` and `/metrics` as Gin handlers. Dependency
-probes retain their request-bound context and bounded timeout behavior. Push,
-Message, and Outbox receive Gin engines containing only these operational
-routes.
+可观测性模块通过 Gin 处理 `/healthz` 和 `/metrics`。依赖探针继续使用与请求
+绑定的上下文和原有的超时限制。Push、Message 和 Outbox 使用只注册上述运维
+路由的 Gin 引擎。
 
 ### Gateway
 
-The Gateway registers its WebSocket endpoint through Gin. Its handler passes
-Gin's underlying request and response writer to Gorilla WebSocket, preserving
-the current upgrade, token verification, socket lifecycle, and message flow.
+Gateway 通过 Gin 注册 WebSocket 路由。处理器将 Gin 暴露的底层请求和响应写入器
+传递给 Gorilla WebSocket，从而保留现有升级、Token 校验、Socket 生命周期与消息
+流转逻辑。
 
-## Error Handling
+## 错误处理
 
-Gin JSON responses keep the existing error schema and HTTP status choices.
-Malformed JSON, invalid path/query parameters, authorization failures, and
-domain errors retain their externally visible behavior. Internal error details
-are not exposed.
+Gin JSON 响应保持原有错误结构与 HTTP 状态码选择。非法 JSON、非法路径或查询
+参数、鉴权失败和领域错误都保持现有对外行为；内部错误详情不得暴露给客户端。
 
-## Test Strategy
+## 测试策略
 
-Tests are written before production changes and must first fail against the
-pre-migration implementation. They verify:
+生产代码变更前先编写测试，并确认它们会在迁移前的实现上失败。测试覆盖：
 
-- routers are Gin engines and retain each API route's behavior;
-- authentication middleware rejects invalid credentials and propagates the
-  authenticated user;
-- operational endpoints keep probe, metric, and `404` behavior;
-- the Gateway still performs authenticated WebSocket upgrades.
+- 路由器是 Gin 引擎，并保留每个 API 路由的行为；
+- 认证中间件拒绝无效凭证，并传递已认证用户；
+- 运维接口保留探针、指标和 `404` 行为；
+- Gateway 仍支持经鉴权的 WebSocket 升级。
 
-After focused tests pass, run the full Go suite, race suite, and `go vet` using
-the established D-drive toolchain. Docker remains out of scope unless requested
-separately.
+聚焦测试通过后，使用已配置的 D 盘工具链运行完整 Go 测试、竞态测试和 `go vet`。
+Docker 仍不在本次范围内，除非后续明确提出。
