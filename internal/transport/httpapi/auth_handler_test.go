@@ -137,6 +137,9 @@ func TestRegisterCreatesUser(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("register status = %d, want %d; body=%s", rr.Code, http.StatusCreated, rr.Body.String())
 	}
+	if got, want := rr.Header().Get("Content-Type"), "application/json"; got != want {
+		t.Fatalf("register Content-Type = %q, want %q", got, want)
+	}
 	var response struct {
 		User struct {
 			ID          uint64 `json:"id"`
@@ -186,6 +189,9 @@ func TestLoginInvalidCredentialsUsesStableError(t *testing.T) {
 
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("login status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
+	}
+	if got, want := rr.Header().Get("Content-Type"), "application/json"; got != want {
+		t.Fatalf("login Content-Type = %q, want %q", got, want)
 	}
 	if got, want := rr.Body.String(), "{\"code\":\"invalid_credentials\",\"message\":\"invalid email or password\"}\n"; got != want {
 		t.Fatalf("login error = %s, want %s", got, want)
