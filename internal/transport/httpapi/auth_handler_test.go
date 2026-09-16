@@ -150,6 +150,9 @@ func TestRegisterCreatesUser(t *testing.T) {
 	if response.User.ID == 0 || response.User.Email != "a@b.test" || response.User.DisplayName != "Alice" {
 		t.Fatalf("register response user = %+v, want created public user", response.User)
 	}
+	if got, want := rr.Body.String(), "{\"user\":{\"id\":1,\"email\":\"a@b.test\",\"display_name\":\"Alice\"}}\n"; got != want {
+		t.Fatalf("register response = %q, want %q", got, want)
+	}
 }
 
 func TestLoginReturnsBearerToken(t *testing.T) {
@@ -184,7 +187,7 @@ func TestLoginInvalidCredentialsUsesStableError(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("login status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
 	}
-	if got, want := rr.Body.String(), "{\"code\":\"invalid_credentials\",\"message\":\"invalid email or password\"}"; got != want {
+	if got, want := rr.Body.String(), "{\"code\":\"invalid_credentials\",\"message\":\"invalid email or password\"}\n"; got != want {
 		t.Fatalf("login error = %s, want %s", got, want)
 	}
 }
@@ -198,7 +201,7 @@ func TestRequireUserRejectsMissingBearerToken(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("protected status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
 	}
-	if got, want := rr.Body.String(), "{\"code\":\"unauthenticated\",\"message\":\"authentication required\"}"; got != want {
+	if got, want := rr.Body.String(), "{\"code\":\"unauthenticated\",\"message\":\"authentication required\"}\n"; got != want {
 		t.Fatalf("protected error = %s, want %s", got, want)
 	}
 }

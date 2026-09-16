@@ -94,4 +94,5 @@ func newPublicUser(user auth.User) publicUser {
 
 func writeJSON(c *gin.Context, status int, value any) {
 	c.JSON(status, value)
+	_, _ = c.Writer.WriteString("\n")
 }

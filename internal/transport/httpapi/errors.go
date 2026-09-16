@@ -11,4 +11,5 @@ type errorResponse struct {
 
 func writeError(c *gin.Context, status int, code, message string) {
 	c.AbortWithStatusJSON(status, errorResponse{Code: code, Message: message})
+	_, _ = c.Writer.WriteString("\n")
 }

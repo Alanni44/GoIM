@@ -106,7 +106,7 @@ func TestAddGroupMemberDoesNotRevealWhetherGroupExists(t *testing.T) {
 			if rr.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want %d; body=%s", rr.Code, http.StatusForbidden, rr.Body.String())
 			}
-			if got, want := rr.Body.String(), "{\"code\":\"forbidden\",\"message\":\"group administrator required\"}"; got != want {
+			if got, want := rr.Body.String(), "{\"code\":\"forbidden\",\"message\":\"group administrator required\"}\n"; got != want {
 				t.Fatalf("body = %q, want %q", got, want)
 			}
 		})
