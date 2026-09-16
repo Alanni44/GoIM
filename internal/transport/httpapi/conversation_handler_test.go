@@ -63,6 +63,29 @@ func TestConversationMessagesReturnAscendingSequencesAndClampLimit(t *testing.T)
 	}
 }
 
+func TestConversationMessagesUsesGinPathAndQueryParameters(t *testing.T) {
+	conversations := &httpConversationStore{member: true}
+	router, token := newConversationRouter(t, conversations)
+	req := httptest.NewRequest(http.MethodGet, "/v1/conversations/9/messages?after_sequence=2&limit=5", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body=%s", rr.Code, http.StatusOK, rr.Body.String())
+	}
+	if got, want := conversations.conversationID, uint64(9); got != want {
+		t.Fatalf("conversation ID = %d, want %d", got, want)
+	}
+	if got, want := conversations.afterSequence, uint64(2); got != want {
+		t.Fatalf("after sequence = %d, want %d", got, want)
+	}
+	if got, want := conversations.limit, 5; got != want {
+		t.Fatalf("query limit = %d, want %d", got, want)
+	}
+}
+
 func TestAddGroupMemberDoesNotRevealWhetherGroupExists(t *testing.T) {
 	for _, testCase := range []struct {
 		name            string
@@ -83,7 +106,7 @@ func TestAddGroupMemberDoesNotRevealWhetherGroupExists(t *testing.T) {
 			if rr.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want %d; body=%s", rr.Code, http.StatusForbidden, rr.Body.String())
 			}
-			if got, want := rr.Body.String(), "{\"code\":\"forbidden\",\"message\":\"group administrator required\"}\n"; got != want {
+			if got, want := rr.Body.String(), "{\"code\":\"forbidden\",\"message\":\"group administrator required\"}"; got != want {
 				t.Fatalf("body = %q, want %q", got, want)
 			}
 		})
@@ -155,10 +178,12 @@ func newConversationRouter(t *testing.T, conversations *httpConversationStore) (
 }
 
 type httpConversationStore struct {
-	member    bool
-	messages  []conversation.Message
-	limit     int
-	listCalls int
+	member         bool
+	messages       []conversation.Message
+	limit          int
+	listCalls      int
+	conversationID uint64
+	afterSequence  uint64
 
 	conversationErr  error
 	createGroupErr   error
@@ -194,8 +219,10 @@ func (s *httpConversationStore) MemberRole(context.Context, uint64, uint64) (con
 func (s *httpConversationStore) AddMember(context.Context, uint64, uint64, conversation.Role) error {
 	return nil
 }
-func (s *httpConversationStore) ListMessages(_ context.Context, _ uint64, _ uint64, limit int) ([]conversation.Message, error) {
+func (s *httpConversationStore) ListMessages(_ context.Context, conversationID, afterSequence uint64, limit int) ([]conversation.Message, error) {
 	s.listCalls++
+	s.conversationID = conversationID
+	s.afterSequence = afterSequence
 	s.limit = limit
 	return s.messages, nil
 }

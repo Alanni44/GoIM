@@ -20,8 +20,8 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	v1 := engine.Group("/v1")
 	if service != nil {
 		handler := &authHandler{service: service}
-		v1.POST("/auth/register", gin.WrapF(handler.register))
-		v1.POST("/auth/login", gin.WrapF(handler.login))
+		v1.POST("/auth/register", handler.register)
+		v1.POST("/auth/login", handler.login)
 	}
 	if protected != nil {
 		v1.GET("/me", RequireUser(tokens), protected)
@@ -30,11 +30,11 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	if len(conversations) > 0 && conversations[0] != nil {
 		conversationHandler := &conversationHandler{service: conversations[0]}
 		groupHandler := &groupHandler{service: conversations[0]}
-		v1.POST("/conversations/direct", RequireUser(tokens), gin.WrapF(conversationHandler.createDirect))
-		v1.GET("/conversations/:id/messages", RequireUser(tokens), legacyPathValues, gin.WrapF(conversationHandler.listMessages))
-		v1.HEAD("/conversations/:id/messages", RequireUser(tokens), legacyPathValues, gin.WrapF(conversationHandler.listMessages))
-		v1.POST("/groups", RequireUser(tokens), gin.WrapF(groupHandler.create))
-		v1.POST("/groups/:id/members", RequireUser(tokens), legacyPathValues, gin.WrapF(groupHandler.addMember))
+		v1.POST("/conversations/direct", RequireUser(tokens), conversationHandler.createDirect)
+		v1.GET("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
+		v1.HEAD("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
+		v1.POST("/groups", RequireUser(tokens), groupHandler.create)
+		v1.POST("/groups/:id/members", RequireUser(tokens), groupHandler.addMember)
 	}
 	return engine
 }
@@ -72,24 +72,16 @@ func cleanServeMuxPath(requestPath string) string {
 	return cleanedPath
 }
 
-func legacyPathValues(c *gin.Context) {
-	for _, param := range c.Params {
-		c.Request.SetPathValue(param.Key, param.Value)
-	}
-}
-
 func RequireUser(tokens auth.TokenVerifier) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		header := c.GetHeader("Authorization")
 		if !strings.HasPrefix(header, "Bearer ") {
-			writeError(c.Writer, http.StatusUnauthorized, "unauthenticated", "authentication required")
-			c.Abort()
+			writeError(c, http.StatusUnauthorized, "unauthenticated", "authentication required")
 			return
 		}
 		userID, err := tokens.Verify(strings.TrimPrefix(header, "Bearer "))
 		if err != nil {
-			writeError(c.Writer, http.StatusUnauthorized, "unauthenticated", "authentication required")
-			c.Abort()
+			writeError(c, http.StatusUnauthorized, "unauthenticated", "authentication required")
 			return
 		}
 		c.Set("user_id", userID)

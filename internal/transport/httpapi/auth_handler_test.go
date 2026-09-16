@@ -184,7 +184,7 @@ func TestLoginInvalidCredentialsUsesStableError(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("login status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
 	}
-	if got, want := rr.Body.String(), "{\"code\":\"invalid_credentials\",\"message\":\"invalid email or password\"}\n"; got != want {
+	if got, want := rr.Body.String(), "{\"code\":\"invalid_credentials\",\"message\":\"invalid email or password\"}"; got != want {
 		t.Fatalf("login error = %s, want %s", got, want)
 	}
 }
@@ -198,7 +198,7 @@ func TestRequireUserRejectsMissingBearerToken(t *testing.T) {
 	if rr.Code != http.StatusUnauthorized {
 		t.Fatalf("protected status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
 	}
-	if got, want := rr.Body.String(), "{\"code\":\"unauthenticated\",\"message\":\"authentication required\"}\n"; got != want {
+	if got, want := rr.Body.String(), "{\"code\":\"unauthenticated\",\"message\":\"authentication required\"}"; got != want {
 		t.Fatalf("protected error = %s, want %s", got, want)
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/gin-gonic/gin"
+
 	"goim/internal/auth"
 	"goim/internal/conversation"
 )
@@ -17,27 +19,27 @@ type createGroupRequest struct {
 	MemberIDs []uint64 `json:"member_ids"`
 }
 
-func (h *groupHandler) create(w http.ResponseWriter, r *http.Request) {
-	userID, ok := auth.UserIDFromContext(r.Context())
+func (h *groupHandler) create(c *gin.Context) {
+	userID, ok := auth.UserIDFromContext(c.Request.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
+		writeError(c, http.StatusUnauthorized, "unauthenticated", "authentication required")
 		return
 	}
 	var request createGroupRequest
-	if json.NewDecoder(r.Body).Decode(&request) != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
-	group, err := h.service.CreateGroup(r.Context(), userID, request.MemberIDs)
+	group, err := h.service.CreateGroup(c.Request.Context(), userID, request.MemberIDs)
 	if errors.Is(err, conversation.ErrInvalidMember) {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	writeJSON(w, http.StatusCreated, struct {
+	writeJSON(c, http.StatusCreated, struct {
 		Conversation publicConversation `json:"conversation"`
 	}{Conversation: newPublicConversation(group)})
 }
@@ -46,34 +48,34 @@ type addGroupMemberRequest struct {
 	UserID uint64 `json:"user_id"`
 }
 
-func (h *groupHandler) addMember(w http.ResponseWriter, r *http.Request) {
-	actorID, ok := auth.UserIDFromContext(r.Context())
+func (h *groupHandler) addMember(c *gin.Context) {
+	actorID, ok := auth.UserIDFromContext(c.Request.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
+		writeError(c, http.StatusUnauthorized, "unauthenticated", "authentication required")
 		return
 	}
-	conversationID, ok := pathUint64(r, "id")
+	conversationID, ok := pathUint64(c, "id")
 	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
 	var request addGroupMemberRequest
-	if json.NewDecoder(r.Body).Decode(&request) != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
-	err := h.service.AddMember(r.Context(), actorID, conversationID, request.UserID)
+	err := h.service.AddMember(c.Request.Context(), actorID, conversationID, request.UserID)
 	if errors.Is(err, conversation.ErrNotGroupAdmin) || errors.Is(err, conversation.ErrNotMember) {
-		writeError(w, http.StatusForbidden, "forbidden", "group administrator required")
+		writeError(c, http.StatusForbidden, "forbidden", "group administrator required")
 		return
 	}
 	if errors.Is(err, conversation.ErrNotGroup) || errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrConversationNotFound) {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	c.Status(http.StatusNoContent)
 }
