@@ -25,12 +25,14 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	}
 	if protected != nil {
 		v1.GET("/me", RequireUser(tokens), protected)
+		v1.HEAD("/me", RequireUser(tokens), protected)
 	}
 	if len(conversations) > 0 && conversations[0] != nil {
 		conversationHandler := &conversationHandler{service: conversations[0]}
 		groupHandler := &groupHandler{service: conversations[0]}
 		v1.POST("/conversations/direct", RequireUser(tokens), gin.WrapF(conversationHandler.createDirect))
 		v1.GET("/conversations/:id/messages", RequireUser(tokens), legacyPathValues, gin.WrapF(conversationHandler.listMessages))
+		v1.HEAD("/conversations/:id/messages", RequireUser(tokens), legacyPathValues, gin.WrapF(conversationHandler.listMessages))
 		v1.POST("/groups", RequireUser(tokens), gin.WrapF(groupHandler.create))
 		v1.POST("/groups/:id/members", RequireUser(tokens), legacyPathValues, gin.WrapF(groupHandler.addMember))
 	}

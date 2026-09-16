@@ -62,6 +62,52 @@ func TestNewRouterPreservesServeMuxRouteNormalization(t *testing.T) {
 	}
 }
 
+func TestNewRouterPreservesServeMuxHeadRoutes(t *testing.T) {
+	tokens := auth.NewTokenManager("test-signing-key", time.Hour)
+	token, err := tokens.Issue(1)
+	if err != nil {
+		t.Fatalf("issue token: %v", err)
+	}
+	meRouter := httpapi.NewRouter(nil, tokens, func(c *gin.Context) {
+		c.Status(http.StatusNoContent)
+	})
+	conversationRouter, conversationToken := newConversationRouter(t, &httpConversationStore{member: true})
+
+	for _, testCase := range []struct {
+		name   string
+		path   string
+		status int
+		router http.Handler
+		token  string
+	}{
+		{name: "me", path: "/v1/me", status: http.StatusNoContent, router: meRouter, token: token},
+		{name: "conversation messages", path: "/v1/conversations/7/messages", status: http.StatusOK, router: conversationRouter, token: conversationToken},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			baseline := http.NewServeMux()
+			baseline.HandleFunc("GET "+testCase.path, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(testCase.status)
+			})
+			want := httptest.NewRecorder()
+			baseline.ServeHTTP(want, httptest.NewRequest(http.MethodHead, testCase.path, nil))
+
+			request := httptest.NewRequest(http.MethodHead, testCase.path, nil)
+			request.Header.Set("Authorization", "Bearer "+testCase.token)
+			got := httptest.NewRecorder()
+			testCase.router.ServeHTTP(got, request)
+			if got.Code != want.Code {
+				t.Fatalf("HEAD %s status = %d, want ServeMux status %d", testCase.path, got.Code, want.Code)
+			}
+
+			unauthenticated := httptest.NewRecorder()
+			testCase.router.ServeHTTP(unauthenticated, httptest.NewRequest(http.MethodHead, testCase.path, nil))
+			if unauthenticated.Code != http.StatusUnauthorized {
+				t.Fatalf("unauthenticated HEAD %s status = %d, want %d", testCase.path, unauthenticated.Code, http.StatusUnauthorized)
+			}
+		})
+	}
+}
+
 func TestAuthRejectsOversizedBodiesIncludingChunkedAndTrailingBytes(t *testing.T) {
 	for _, endpoint := range []string{"register", "login"} {
 		for _, chunked := range []bool{false, true} {
