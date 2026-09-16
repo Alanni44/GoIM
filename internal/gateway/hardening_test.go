@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"net/http/httptest"
 	"runtime"
 	"strings"
 	"testing"
@@ -22,7 +21,7 @@ func TestExpiredPresenceClosesSocketAndReconnectRestoresRoute(t *testing.T) {
 	token, _ := tokens.Issue(7)
 	repo := presence.NewRepository(presence.NewMemoryStore())
 	manager := NewManager()
-	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{Presence: repo, GatewayID: "gateway", HeartbeatInterval: 10 * time.Millisecond}))
+	server := newGatewayServer(NewHandler(manager, tokens, HandlerOptions{Presence: repo, GatewayID: "gateway", HeartbeatInterval: 10 * time.Millisecond}))
 	defer server.Close()
 	conn := dialGateway(t, server.URL, token)
 	defer conn.Close()
@@ -52,7 +51,7 @@ func TestExpiredPresenceClosesSocketAndReconnectRestoresRoute(t *testing.T) {
 func TestHandlerRejectsOversizeWireMessage(t *testing.T) {
 	tokens := auth.NewTokenManager("test", time.Hour)
 	token, _ := tokens.Issue(7)
-	server := httptest.NewServer(NewHandler(NewManager(), tokens, HandlerOptions{MaxContentBytes: 16}))
+	server := newGatewayServer(NewHandler(NewManager(), tokens, HandlerOptions{MaxContentBytes: 16}))
 	defer server.Close()
 	conn := dialGateway(t, server.URL, token)
 	defer conn.Close()
@@ -72,7 +71,7 @@ func TestSyncWaitsForQueueCapacity(t *testing.T) {
 	for i := range 100 {
 		history.messages = append(history.messages, conversation.Message{ID: uint64(i + 1), ConversationID: 9, Sequence: uint64(i + 1), Content: "history"})
 	}
-	h := NewHandler(NewManager(), nil, HandlerOptions{ConversationService: conversation.NewService(history)}).(*handler)
+	h := newHandler(NewManager(), nil, HandlerOptions{ConversationService: conversation.NewService(history)})
 	conn := NewConnection("sync", nil, 2, realClock{})
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -139,7 +138,7 @@ func TestHandlerSharesHeartbeatWorker(t *testing.T) {
 	tokens := auth.NewTokenManager("test", time.Hour)
 	token, _ := tokens.Issue(7)
 	manager := NewManager()
-	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{}))
+	server := newGatewayServer(NewHandler(manager, tokens, HandlerOptions{}))
 	defer server.Close()
 	baseline := runtime.NumGoroutine()
 	const count = 48

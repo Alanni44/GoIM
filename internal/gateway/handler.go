@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 
 	imv1 "goim/api/proto/im/v1"
@@ -50,7 +51,14 @@ type HandlerOptions struct {
 
 // NewHandler builds the authenticated WebSocket endpoint. It uses the same
 // TokenVerifier and numeric principal convention as the HTTP API.
-func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOptions) http.Handler {
+func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOptions) gin.HandlerFunc {
+	handler := newHandler(manager, verifier, options)
+	return func(c *gin.Context) {
+		handler.serve(c.Writer, c.Request)
+	}
+}
+
+func newHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOptions) *handler {
 	if manager == nil {
 		manager = NewManager()
 	}
@@ -95,7 +103,7 @@ type handler struct {
 	maintenanceDone   chan struct{}
 }
 
-func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+func (h *handler) serve(writer http.ResponseWriter, request *http.Request) {
 	userID, ok := h.userID(request)
 	if !ok {
 		http.Error(writer, "unauthorized", http.StatusUnauthorized)

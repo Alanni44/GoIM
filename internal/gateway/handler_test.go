@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 	"google.golang.org/grpc"
 
@@ -28,7 +29,7 @@ func TestHandlerDeletesPresenceAfterLastLocalConnectionCloses(t *testing.T) {
 		t.Fatalf("Issue() error = %v", err)
 	}
 	presence := &presenceObserver{deleteCalls: make(chan struct{}, 2)}
-	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{
+	server := newGatewayServer(NewHandler(manager, tokens, HandlerOptions{
 		CheckOrigin: func(*http.Request) bool { return true },
 		Presence:    presence,
 		GatewayID:   "gateway-1",
@@ -105,7 +106,7 @@ func TestSendFrameWritesACKFromMessageService(t *testing.T) {
 		t.Fatalf("Issue() error = %v", err)
 	}
 	messages := &fakeMessageClient{response: &imv1.SendMessageResponse{MessageId: 101, Sequence: 7}}
-	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{
+	server := newGatewayServer(NewHandler(manager, tokens, HandlerOptions{
 		CheckOrigin:   func(*http.Request) bool { return true },
 		MessageClient: messages,
 	}))
@@ -135,7 +136,7 @@ func TestSendFrameWritesRetryableErrorWhenMessageServiceFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
-	server := httptest.NewServer(NewHandler(NewManager(), tokens, HandlerOptions{
+	server := newGatewayServer(NewHandler(NewManager(), tokens, HandlerOptions{
 		CheckOrigin:   func(*http.Request) bool { return true },
 		MessageClient: &fakeMessageClient{err: context.DeadlineExceeded},
 	}))
@@ -165,7 +166,7 @@ func TestSyncFrameStreamsAuthorizedHistoryInSequenceOrder(t *testing.T) {
 		{ID: 12, ConversationID: 9, Sequence: 2, SenderID: 8, Content: "second"},
 		{ID: 11, ConversationID: 9, Sequence: 1, SenderID: 7, Content: "first"},
 	}}
-	server := httptest.NewServer(NewHandler(NewManager(), tokens, HandlerOptions{
+	server := newGatewayServer(NewHandler(NewManager(), tokens, HandlerOptions{
 		CheckOrigin:         func(*http.Request) bool { return true },
 		ConversationService: conversation.NewService(history),
 	}))
@@ -236,7 +237,7 @@ func TestHandlerAuthenticatesUpgradeAndDeliversMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
-	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
+	server := newGatewayServer(NewHandler(manager, tokens, HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
 	defer server.Close()
 
 	conn := dialGateway(t, server.URL, token)
@@ -254,7 +255,10 @@ func TestHandlerAuthenticatesUpgradeAndDeliversMessage(t *testing.T) {
 }
 
 func TestHandlerRejectsUnauthenticatedUpgrade(t *testing.T) {
-	server := httptest.NewServer(NewHandler(NewManager(), auth.NewTokenManager("test-secret", time.Hour), HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.NoRoute(NewHandler(NewManager(), auth.NewTokenManager("test-secret", time.Hour), HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
+	server := httptest.NewServer(router)
 	defer server.Close()
 
 	_, response, err := websocket.DefaultDialer.Dial(websocketURL(server.URL), nil)
@@ -273,7 +277,7 @@ func TestHandlerRespondsToPing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Issue() error = %v", err)
 	}
-	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
+	server := newGatewayServer(NewHandler(manager, tokens, HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
 	defer server.Close()
 
 	conn := dialGateway(t, server.URL, token)
@@ -300,6 +304,13 @@ func dialGateway(t *testing.T, serverURL, token string) *websocket.Conn {
 		t.Fatalf("Dial() error = %v", err)
 	}
 	return conn
+}
+
+func newGatewayServer(handler gin.HandlerFunc) *httptest.Server {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.NoRoute(handler)
+	return httptest.NewServer(router)
 }
 
 func websocketURL(serverURL string) string {
