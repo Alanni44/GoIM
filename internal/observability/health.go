@@ -60,6 +60,7 @@ func (h *Health) ServeGin(c *gin.Context) {
 // NewRouter creates a Gin engine containing only operational endpoints.
 func NewRouter(metrics *Metrics, health *Health) *gin.Engine {
 	router := gin.New()
+	router.RedirectTrailingSlash = false
 	RegisterRoutes(router, metrics, health)
 	return router
 }

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"goim/internal/transport/httpapi"
 )
 
 func TestNewRouterServesOperationalEndpointsAndReturnsNotFoundForOtherPaths(t *testing.T) {
@@ -55,6 +57,25 @@ func TestRegisterRoutesPreservesApplicationRoutes(t *testing.T) {
 		}
 		if test.body != "" && recorder.Body.String() != test.body {
 			t.Errorf("%s body = %q, want %q", test.path, recorder.Body.String(), test.body)
+		}
+	}
+}
+
+func TestOperationalRoutesDoNotRedirectTrailingSlashes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for name, router := range map[string]*gin.Engine{
+		"operational router": NewRouter(NewMetrics(), NewHealth()),
+		"API router":         httpapi.NewRouter(nil, nil, nil),
+	} {
+		if name == "API router" {
+			RegisterRoutes(router, NewMetrics(), NewHealth())
+		}
+		for _, requestPath := range []string{"/healthz/", "/metrics/"} {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, requestPath, nil))
+			if recorder.Code != http.StatusNotFound {
+				t.Errorf("%s %s status = %d, want %d", name, requestPath, recorder.Code, http.StatusNotFound)
+			}
 		}
 	}
 }
