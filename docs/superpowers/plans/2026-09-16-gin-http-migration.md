@@ -11,7 +11,7 @@
 ## 全局约束
 
 - 所有既有 HTTP 方法、路径、状态码、JSON 结构和错误文案必须不变。
-- `/healthz`、`/metrics`、`/v1/*` 以及 Gateway 的 WebSocket 地址必须保持兼容。
+- `/healthz`、`/metrics`、`/v1/*` 以及 Gateway 的 WebSocket 路径匹配行为必须保持兼容：除运维路径外，任何路径仍进入 WebSocket 升级处理。
 - Bearer Token 校验失败必须返回 `401` 和 `{"code":"unauthenticated","message":"authentication required"}`。
 - 仍使用 `http.Server` 维持现有读取、写入与空闲超时及优雅停机。
 - 不修改 gRPC、Kafka、MySQL、Redis、Worker 与 Docker 行为。
@@ -362,7 +362,7 @@ git commit -m "feat: serve operational endpoints with Gin"
 **接口：**
 
 - 产出：`NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOptions) gin.HandlerFunc`。
-- 消费：`gateway.NewHandler(...)` 可直接注册到 Gin `GET` 路由，使用 `c.Writer` 与 `c.Request` 完成 Gorilla WebSocket 升级。
+- 消费：`gateway.NewHandler(...)` 可作为 Gin 的兜底处理器，使用 `c.Writer` 与 `c.Request` 完成 Gorilla WebSocket 升级。
 
 - [ ] **步骤 1：先写会失败的 Gin WebSocket 路由测试**
 
@@ -412,10 +412,11 @@ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOp
 在 `cmd/gateway/main.go` 中以一个 Gin 引擎注册：
 
 ```go
-engine.GET("/ws", wsHandler)
 observability.RegisterRoutes(engine, metrics, health)
-engine.NoRoute(func(c *gin.Context) { c.Status(http.StatusNotFound) })
+engine.NoRoute(wsHandler)
 ```
+
+不得只注册 `/ws`。这样 `/healthz` 和 `/metrics` 仍优先匹配，而其他路径保持与迁移前相同，都会进入 WebSocket 升级处理器。
 
 - [ ] **步骤 3：执行 Gateway 与全量验证**
 
