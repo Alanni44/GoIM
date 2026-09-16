@@ -51,7 +51,7 @@ func run(service string) {
 	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
 	grpcErrors := make(chan error, 1)
 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) })))}
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.NewRouter(metrics, observability.NewHealthWithProbes(observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) })))}
 	healthErrors := make(chan error, 1)
 	go func() { healthErrors <- health.Run(ctx, server) }()
 	log.Printf("%s Message gRPC listening on %s; health server listening on %s", service, c.Message.GRPCAddr, c.HTTPAddr)

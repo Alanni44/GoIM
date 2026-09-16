@@ -53,7 +53,7 @@ func run(service string) {
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- publisher.Run(ctx) }()
 	brokerAddresses := strings.Split(brokers, ",")
-	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(
+	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.NewRouter(metrics, observability.NewHealthWithProbes(
 		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
 		observability.Bounded(time.Second, func(ctx context.Context) error {
 			conn, err := kafka.DialContext(ctx, "tcp", brokerAddresses[0])

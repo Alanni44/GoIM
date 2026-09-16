@@ -5,7 +5,72 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestNewRouterServesOperationalEndpointsAndReturnsNotFoundForOtherPaths(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := NewRouter(NewMetrics(), NewHealth())
+	if router == nil {
+		t.Fatal("NewRouter returned nil")
+	}
+
+	for _, request := range []*http.Request{
+		httptest.NewRequest(http.MethodGet, "/healthz", nil),
+		httptest.NewRequest(http.MethodGet, "/metrics", nil),
+		httptest.NewRequest(http.MethodGet, "/missing", nil),
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, request)
+		want := http.StatusOK
+		if request.URL.Path == "/missing" {
+			want = http.StatusNotFound
+		}
+		if recorder.Code != want {
+			t.Errorf("%s status = %d, want %d", request.URL.Path, recorder.Code, want)
+		}
+	}
+}
+
+func TestRegisterRoutesPreservesApplicationRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/application", func(c *gin.Context) { c.String(http.StatusAccepted, "application") })
+	RegisterRoutes(router, NewMetrics(), NewHealth())
+
+	for _, test := range []struct {
+		path string
+		code int
+		body string
+	}{
+		{path: "/application", code: http.StatusAccepted, body: "application"},
+		{path: "/healthz", code: http.StatusOK},
+		{path: "/metrics", code: http.StatusOK},
+	} {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
+		if recorder.Code != test.code {
+			t.Errorf("%s status = %d, want %d", test.path, recorder.Code, test.code)
+		}
+		if test.body != "" && recorder.Body.String() != test.body {
+			t.Errorf("%s body = %q, want %q", test.path, recorder.Body.String(), test.body)
+		}
+	}
+}
+
+func TestHealthGinHandlerReturnsDependencyUnavailable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := NewRouter(NewMetrics(), NewHealth(func(r *http.Request) error { return assertErr{} }))
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("health status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
+	}
+	if recorder.Body.String() != "dependency unavailable\n" {
+		t.Fatalf("health body = %q", recorder.Body.String())
+	}
+}
 
 func TestMetricsRecordsCriticalTransitions(t *testing.T) {
 	metrics := NewMetrics()

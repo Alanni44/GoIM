@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
 
 // Probe checks a required dependency. A non-nil error makes health unavailable.
@@ -41,6 +43,37 @@ func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+// ServeGin exposes readiness through Gin while preserving probe request
+// contexts and the legacy HTTP response contract.
+func (h *Health) ServeGin(c *gin.Context) {
+	for _, probe := range h.probes {
+		if err := probe(c.Request.Context()); err != nil {
+			c.String(http.StatusServiceUnavailable, "dependency unavailable\n")
+			return
+		}
+	}
+	c.Status(http.StatusOK)
+}
+
+// NewRouter creates a Gin engine containing only operational endpoints.
+func NewRouter(metrics *Metrics, health *Health) *gin.Engine {
+	router := gin.New()
+	RegisterRoutes(router, metrics, health)
+	return router
+}
+
+// RegisterRoutes adds operational endpoints to an existing Gin engine.
+func RegisterRoutes(router *gin.Engine, metrics *Metrics, health *Health) {
+	if metrics == nil {
+		metrics = NewMetrics()
+	}
+	if health == nil {
+		health = NewHealth()
+	}
+	router.GET("/metrics", metrics.ServeGin)
+	router.GET("/healthz", health.ServeGin)
 }
 
 // Handler exposes standard operational endpoints while forwarding all other

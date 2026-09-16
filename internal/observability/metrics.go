@@ -6,6 +6,8 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+
+	"github.com/gin-gonic/gin"
 )
 
 // Metrics is a small, dependency-free Prometheus text exposition registry. It
@@ -53,6 +55,19 @@ func (m *Metrics) SlowConsumerDisconnected() { m.slowDisconnects.Add(1) }
 
 // ServeHTTP exports the Prometheus text format without a global registry.
 func (m *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", prometheusContentType)
+	_, _ = w.Write([]byte(m.Render()))
+}
+
+const prometheusContentType = "text/plain; version=0.0.4; charset=utf-8"
+
+// ServeGin exports the Prometheus text format through Gin.
+func (m *Metrics) ServeGin(c *gin.Context) {
+	c.Data(http.StatusOK, prometheusContentType, []byte(m.Render()))
+}
+
+// Render returns the metrics in a stable Prometheus text exposition order.
+func (m *Metrics) Render() string {
 	var mem runtime.MemStats
 	runtime.ReadMemStats(&mem)
 	seconds := float64(m.transactionNanos.Load()) / 1e9
@@ -73,6 +88,5 @@ func (m *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 		lines = append(lines, fmt.Sprintf("message_transaction_duration_seconds_bucket{le=\"%g\"} %d", bound, m.transactionBuckets[index].Load()))
 	}
 	lines = append(lines, fmt.Sprintf("message_transaction_duration_seconds_bucket{le=\"+Inf\"} %d", m.transactions.Load()), fmt.Sprintf("message_transaction_duration_seconds_count %d", m.transactions.Load()), fmt.Sprintf("message_transaction_duration_seconds_sum %g", seconds))
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
+	return strings.Join(lines, "\n") + "\n"
 }

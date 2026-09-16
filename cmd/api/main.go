@@ -57,9 +57,10 @@ func run(service string) {
 	authService := auth.NewService(mysql.NewUserRepository(db), tokens)
 	conversationService := conversation.NewService(mysql.NewConversationMemberRepository(db))
 	router := httpapi.NewRouter(authService, tokens, nil, conversationService)
-	server := newHTTPServer(c.HTTPAddr, observability.Handler(router, observability.NewMetrics(), observability.NewHealthWithProbes(
+	observability.RegisterRoutes(router, observability.NewMetrics(), observability.NewHealthWithProbes(
 		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
-	)))
+	))
+	server := newHTTPServer(c.HTTPAddr, router)
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
 	if err := health.Run(ctx, server); err != nil {
 		log.Fatal(err)
