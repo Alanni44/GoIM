@@ -122,9 +122,12 @@ func TestNewRouterMatchesServeMuxForEscapedRouteSegments(t *testing.T) {
 		}
 	})
 
-	authRouter, _ := newRouter(t)
+	authRouter, authService := newRouter(t)
+	if _, err := authService.Register(context.Background(), "escaped@b.test", "correct horse", "Escaped"); err != nil {
+		t.Fatalf("seed auth user: %v", err)
+	}
 	authBaseline := http.NewServeMux()
-	authBaseline.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	authBaseline.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 
 	for _, testCase := range []struct {
 		name     string
@@ -133,17 +136,20 @@ func TestNewRouterMatchesServeMuxForEscapedRouteSegments(t *testing.T) {
 		router   http.Handler
 		baseline http.Handler
 		token    string
+		body     string
 	}{
-		{"escaped conversation ID", http.MethodGet, "/v1/conversations/7%2F8/messages", conversationRouter, conversationBaseline, token},
-		{"escaped digit in conversation ID", http.MethodGet, "/v1/conversations/7%30/messages", conversationRouter, conversationBaseline, token},
-		{"escaped static auth segment", http.MethodPost, "/v1%2Fauth/login", authRouter, authBaseline, ""},
+		{"escaped conversation ID", http.MethodGet, "/v1/conversations/7%2F8/messages", conversationRouter, conversationBaseline, token, ""},
+		{"escaped digit in conversation ID", http.MethodGet, "/v1/conversations/7%30/messages", conversationRouter, conversationBaseline, token, ""},
+		{"escaped static auth segment", http.MethodPost, "/v1%2Fauth/login", authRouter, authBaseline, "", ""},
+		{"escaped ordinary auth segment", http.MethodPost, "/v1/%61uth/login", authRouter, authBaseline, "", `{"email":"escaped@b.test","password":"correct horse"}`},
+		{"escaped dot segments", http.MethodPost, "/v1/%2e%2e/v1/auth/login", authRouter, authBaseline, "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			wantRequest := httptest.NewRequest(testCase.method, testCase.path, nil)
+			wantRequest := newJSONRequest(testCase.method, testCase.path, testCase.body)
 			want := httptest.NewRecorder()
 			testCase.baseline.ServeHTTP(want, wantRequest)
 
-			gotRequest := httptest.NewRequest(testCase.method, testCase.path, nil)
+			gotRequest := newJSONRequest(testCase.method, testCase.path, testCase.body)
 			if testCase.token != "" {
 				gotRequest.Header.Set("Authorization", "Bearer "+testCase.token)
 			}

@@ -139,6 +139,29 @@ func TestOperationalRoutesMatchServeMuxAcrossMethodsAndKeepGatewayFallbackOut(t 
 	}
 }
 
+func TestOperationalRoutesClearAllowOnAPIExtendedMethod(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	health := NewHealth(func(*http.Request) error { return assertErr{} })
+	baseline := http.NewServeMux()
+	baseline.Handle("/healthz", http.HandlerFunc(health.ServeHTTP))
+
+	router := httpapi.NewRouter(nil, nil, nil)
+	RegisterRoutes(router, NewMetrics(), health)
+	router.NoRoute(func(c *gin.Context) { c.String(http.StatusTeapot, "gateway fallback") })
+
+	request := httptest.NewRequest("PROPFIND", "/healthz", nil)
+	want := httptest.NewRecorder()
+	baseline.ServeHTTP(want, request)
+	got := httptest.NewRecorder()
+	router.ServeHTTP(got, request)
+	if got.Code != want.Code || got.Body.String() != want.Body.String() || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("X-Content-Type-Options") != want.Header().Get("X-Content-Type-Options") {
+		t.Fatalf("got status=%d body=%q Content-Type=%q X-Content-Type-Options=%q; want status=%d body=%q Content-Type=%q X-Content-Type-Options=%q", got.Code, got.Body.String(), got.Header().Get("Content-Type"), got.Header().Get("X-Content-Type-Options"), want.Code, want.Body.String(), want.Header().Get("Content-Type"), want.Header().Get("X-Content-Type-Options"))
+	}
+	if got.Header().Get("Allow") != "" {
+		t.Fatalf("Allow = %q, want empty as in ServeMux", got.Header().Get("Allow"))
+	}
+}
+
 func TestMetricsRecordsCriticalTransitions(t *testing.T) {
 	metrics := NewMetrics()
 	metrics.ConnectionOpened()

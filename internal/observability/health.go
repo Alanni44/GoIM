@@ -79,9 +79,11 @@ func RegisterRoutes(router *gin.Engine, metrics *Metrics, health *Health) {
 	router.Use(func(c *gin.Context) {
 		switch c.Request.URL.Path {
 		case "/metrics":
+			c.Writer.Header().Del("Allow")
 			metrics.ServeGin(c)
 			c.Abort()
 		case "/healthz":
+			c.Writer.Header().Del("Allow")
 			health.ServeGin(c)
 			c.Abort()
 		}

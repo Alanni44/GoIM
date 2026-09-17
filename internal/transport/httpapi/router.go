@@ -18,7 +18,7 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	engine.RedirectTrailingSlash = false
 	engine.UseRawPath = true
 	engine.UnescapePathValues = true
-	engine.NoRoute(serveMuxNotFound)
+	engine.NoRoute(serveMuxNotFound(engine))
 	engine.NoMethod(serveMuxMethodNotAllowed)
 	engine.Use(serveMuxPathNormalization)
 	v1 := engine.Group("/v1")
@@ -94,9 +94,64 @@ func RequireUser(tokens auth.TokenVerifier) gin.HandlerFunc {
 	}
 }
 
-func serveMuxNotFound(c *gin.Context) {
-	http.NotFound(c.Writer, c.Request)
-	c.Abort()
+func serveMuxNotFound(engine *gin.Engine) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if rawPath := normalizeServeMuxRawPath(c.Request.URL.RawPath); rawPath != c.Request.URL.RawPath {
+			request := c.Request.Clone(c.Request.Context())
+			requestURL := *c.Request.URL
+			requestURL.RawPath = rawPath
+			request.URL = &requestURL
+			engine.ServeHTTP(c.Writer, request)
+			c.Abort()
+			return
+		}
+		http.NotFound(c.Writer, c.Request)
+		c.Abort()
+	}
+}
+
+func normalizeServeMuxRawPath(rawPath string) string {
+	if rawPath == "" {
+		return rawPath
+	}
+	var normalized strings.Builder
+	normalized.Grow(len(rawPath))
+	for index := 0; index < len(rawPath); index++ {
+		if rawPath[index] != '%' || index+2 >= len(rawPath) {
+			normalized.WriteByte(rawPath[index])
+			continue
+		}
+		value, ok := unescapeUnreserved(rawPath[index+1], rawPath[index+2])
+		if !ok {
+			normalized.WriteByte(rawPath[index])
+			continue
+		}
+		normalized.WriteByte(value)
+		index += 2
+	}
+	return normalized.String()
+}
+
+func unescapeUnreserved(high, low byte) (byte, bool) {
+	decode := func(value byte) (byte, bool) {
+		switch {
+		case '0' <= value && value <= '9':
+			return value - '0', true
+		case 'a' <= value && value <= 'f':
+			return value - 'a' + 10, true
+		case 'A' <= value && value <= 'F':
+			return value - 'A' + 10, true
+		default:
+			return 0, false
+		}
+	}
+	upper, upperOK := decode(high)
+	lower, lowerOK := decode(low)
+	if !upperOK || !lowerOK {
+		return 0, false
+	}
+	value := upper<<4 | lower
+	return value, ('a' <= value && value <= 'z') || ('A' <= value && value <= 'Z') || ('0' <= value && value <= '9') || value == '-' || value == '_' || value == '~'
 }
 
 func serveMuxMethodNotAllowed(c *gin.Context) {
