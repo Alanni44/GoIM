@@ -108,6 +108,80 @@ func TestNewRouterPreservesServeMuxHeadRoutes(t *testing.T) {
 	}
 }
 
+func TestNewRouterMatchesServeMuxForEscapedRouteSegments(t *testing.T) {
+	conversationRouter, token := newConversationRouter(t, &httpConversationStore{member: true})
+	conversationBaseline := http.NewServeMux()
+	conversationBaseline.HandleFunc("GET /v1/conversations/{id}/messages", func(w http.ResponseWriter, r *http.Request) {
+		switch r.PathValue("id") {
+		case "7/8":
+			w.WriteHeader(http.StatusBadRequest)
+		case "70":
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Fatalf("unexpected ServeMux path value %q", r.PathValue("id"))
+		}
+	})
+
+	authRouter, _ := newRouter(t)
+	authBaseline := http.NewServeMux()
+	authBaseline.HandleFunc("POST /v1/auth/login", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+
+	for _, testCase := range []struct {
+		name     string
+		method   string
+		path     string
+		router   http.Handler
+		baseline http.Handler
+		token    string
+	}{
+		{"escaped conversation ID", http.MethodGet, "/v1/conversations/7%2F8/messages", conversationRouter, conversationBaseline, token},
+		{"escaped digit in conversation ID", http.MethodGet, "/v1/conversations/7%30/messages", conversationRouter, conversationBaseline, token},
+		{"escaped static auth segment", http.MethodPost, "/v1%2Fauth/login", authRouter, authBaseline, ""},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			wantRequest := httptest.NewRequest(testCase.method, testCase.path, nil)
+			want := httptest.NewRecorder()
+			testCase.baseline.ServeHTTP(want, wantRequest)
+
+			gotRequest := httptest.NewRequest(testCase.method, testCase.path, nil)
+			if testCase.token != "" {
+				gotRequest.Header.Set("Authorization", "Bearer "+testCase.token)
+			}
+			got := httptest.NewRecorder()
+			testCase.router.ServeHTTP(got, gotRequest)
+			if got.Code != want.Code {
+				t.Fatalf("%s %s status = %d, want ServeMux status %d", testCase.method, testCase.path, got.Code, want.Code)
+			}
+		})
+	}
+}
+
+func TestNewRouterMatchesServeMuxErrorResponseContract(t *testing.T) {
+	router, _ := newRouter(t)
+	baseline := http.NewServeMux()
+	baseline.HandleFunc("POST /v1/auth/login", func(http.ResponseWriter, *http.Request) {})
+
+	for _, testCase := range []struct {
+		name   string
+		method string
+		path   string
+	}{
+		{"not found", http.MethodGet, "/missing"},
+		{"method not allowed", http.MethodGet, "/v1/auth/login"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			request := httptest.NewRequest(testCase.method, testCase.path, nil)
+			want := httptest.NewRecorder()
+			baseline.ServeHTTP(want, request)
+			got := httptest.NewRecorder()
+			router.ServeHTTP(got, request)
+			if got.Code != want.Code || got.Body.String() != want.Body.String() || got.Header().Get("Allow") != want.Header().Get("Allow") || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("X-Content-Type-Options") != want.Header().Get("X-Content-Type-Options") {
+				t.Fatalf("%s got status=%d body=%q Allow=%q Content-Type=%q X-Content-Type-Options=%q; want status=%d body=%q Allow=%q Content-Type=%q X-Content-Type-Options=%q", testCase.name, got.Code, got.Body.String(), got.Header().Get("Allow"), got.Header().Get("Content-Type"), got.Header().Get("X-Content-Type-Options"), want.Code, want.Body.String(), want.Header().Get("Allow"), want.Header().Get("Content-Type"), want.Header().Get("X-Content-Type-Options"))
+			}
+		})
+	}
+}
+
 func TestAuthRejectsOversizedBodiesIncludingChunkedAndTrailingBytes(t *testing.T) {
 	for _, endpoint := range []string{"register", "login"} {
 		for _, chunked := range []bool{false, true} {

@@ -50,6 +50,7 @@ func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Health) ServeGin(c *gin.Context) {
 	for _, probe := range h.probes {
 		if err := probe(c.Request.Context()); err != nil {
+			c.Header("X-Content-Type-Options", "nosniff")
 			c.String(http.StatusServiceUnavailable, "dependency unavailable\n")
 			return
 		}
@@ -61,6 +62,8 @@ func (h *Health) ServeGin(c *gin.Context) {
 func NewRouter(metrics *Metrics, health *Health) *gin.Engine {
 	router := gin.New()
 	router.RedirectTrailingSlash = false
+	router.NoRoute(serveMuxNotFound)
+	router.NoMethod(serveMuxMethodNotAllowed)
 	RegisterRoutes(router, metrics, health)
 	return router
 }
@@ -73,8 +76,28 @@ func RegisterRoutes(router *gin.Engine, metrics *Metrics, health *Health) {
 	if health == nil {
 		health = NewHealth()
 	}
-	router.GET("/metrics", metrics.ServeGin)
-	router.GET("/healthz", health.ServeGin)
+	router.Use(func(c *gin.Context) {
+		switch c.Request.URL.Path {
+		case "/metrics":
+			metrics.ServeGin(c)
+			c.Abort()
+		case "/healthz":
+			health.ServeGin(c)
+			c.Abort()
+		}
+	})
+	router.Any("/metrics", metrics.ServeGin)
+	router.Any("/healthz", health.ServeGin)
+}
+
+func serveMuxNotFound(c *gin.Context) {
+	http.NotFound(c.Writer, c.Request)
+	c.Abort()
+}
+
+func serveMuxMethodNotAllowed(c *gin.Context) {
+	http.Error(c.Writer, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	c.Abort()
 }
 
 // Handler exposes standard operational endpoints while forwarding all other

@@ -93,6 +93,52 @@ func TestHealthGinHandlerReturnsDependencyUnavailable(t *testing.T) {
 	}
 }
 
+func TestOperationalRoutesMatchServeMuxAcrossMethodsAndKeepGatewayFallbackOut(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	metrics := NewMetrics()
+	health := NewHealth(func(*http.Request) error { return assertErr{} })
+	baseline := http.NewServeMux()
+	baseline.Handle("/metrics", http.HandlerFunc(metrics.ServeHTTP))
+	baseline.Handle("/healthz", http.HandlerFunc(health.ServeHTTP))
+
+	router := gin.New()
+	RegisterRoutes(router, metrics, health)
+	router.NoRoute(func(c *gin.Context) { c.String(http.StatusTeapot, "gateway fallback") })
+
+	for _, testCase := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodHead, "/metrics"},
+		{http.MethodPost, "/metrics"},
+		{"PROPFIND", "/metrics"},
+		{http.MethodHead, "/healthz"},
+		{http.MethodPost, "/healthz"},
+		{"PROPFIND", "/healthz"},
+	} {
+		t.Run(testCase.method+" "+testCase.path, func(t *testing.T) {
+			request := httptest.NewRequest(testCase.method, testCase.path, nil)
+			want := httptest.NewRecorder()
+			baseline.ServeHTTP(want, request)
+
+			got := httptest.NewRecorder()
+			router.ServeHTTP(got, request)
+			if got.Code != want.Code || got.Header().Get("Content-Type") != want.Header().Get("Content-Type") || got.Header().Get("X-Content-Type-Options") != want.Header().Get("X-Content-Type-Options") {
+				t.Fatalf("%s %s got status=%d body=%q Content-Type=%q X-Content-Type-Options=%q; want status=%d body=%q Content-Type=%q X-Content-Type-Options=%q", testCase.method, testCase.path, got.Code, got.Body.String(), got.Header().Get("Content-Type"), got.Header().Get("X-Content-Type-Options"), want.Code, want.Body.String(), want.Header().Get("Content-Type"), want.Header().Get("X-Content-Type-Options"))
+			}
+			if testCase.path == "/healthz" && got.Body.String() != want.Body.String() {
+				t.Fatalf("%s %s body = %q, want %q", testCase.method, testCase.path, got.Body.String(), want.Body.String())
+			}
+			if testCase.path == "/metrics" && !strings.Contains(got.Body.String(), "gateway_connections_active 0\n") {
+				t.Fatalf("%s %s did not produce metrics output: %q", testCase.method, testCase.path, got.Body.String())
+			}
+			if got.Code == http.StatusTeapot {
+				t.Fatal("operational request reached gateway fallback")
+			}
+		})
+	}
+}
+
 func TestMetricsRecordsCriticalTransitions(t *testing.T) {
 	metrics := NewMetrics()
 	metrics.ConnectionOpened()

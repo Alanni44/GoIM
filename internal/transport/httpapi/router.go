@@ -16,6 +16,10 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	engine := gin.New()
 	engine.HandleMethodNotAllowed = true
 	engine.RedirectTrailingSlash = false
+	engine.UseRawPath = true
+	engine.UnescapePathValues = true
+	engine.NoRoute(serveMuxNotFound)
+	engine.NoMethod(serveMuxMethodNotAllowed)
 	engine.Use(serveMuxPathNormalization)
 	v1 := engine.Group("/v1")
 	if service != nil {
@@ -88,4 +92,14 @@ func RequireUser(tokens auth.TokenVerifier) gin.HandlerFunc {
 		c.Request = c.Request.WithContext(auth.ContextWithUserID(c.Request.Context(), userID))
 		c.Next()
 	}
+}
+
+func serveMuxNotFound(c *gin.Context) {
+	http.NotFound(c.Writer, c.Request)
+	c.Abort()
+}
+
+func serveMuxMethodNotAllowed(c *gin.Context) {
+	http.Error(c.Writer, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
+	c.Abort()
 }
