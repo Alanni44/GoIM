@@ -1,0 +1,6 @@
+http_addr: ":8080"
+gateway:
+  grpc_addr: ":9090"
+  advertise_addr: "gateway-2:9090"
+message:
+  grpc_addr: "message:9091"

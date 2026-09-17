@@ -1,0 +1,148 @@
+package mysql
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"goim/internal/conversation"
+)
+
+// ConversationMemberRepository persists conversations, members, and history.
+type ConversationMemberRepository struct {
+	db *sql.DB
+}
+
+func NewConversationMemberRepository(db *sql.DB) *ConversationMemberRepository {
+	return &ConversationMemberRepository{db: db}
+}
+
+func (r *ConversationMemberRepository) FindOrCreateDirect(ctx context.Context, directKey string, userID, peerID uint64) (conversation.Conversation, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return conversation.Conversation{}, fmt.Errorf("begin direct conversation: %w", err)
+	}
+	defer tx.Rollback()
+
+	result, err := tx.ExecContext(ctx, `
+		INSERT INTO conversations (type, direct_key) VALUES (?, ?)
+		ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)`, conversation.TypeDirect, directKey)
+	if err != nil {
+		return conversation.Conversation{}, fmt.Errorf("create direct conversation: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil || id <= 0 {
+		return conversation.Conversation{}, fmt.Errorf("read direct conversation ID: %w", err)
+	}
+	conversationID := uint64(id)
+	for _, memberID := range []uint64{userID, peerID} {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT IGNORE INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)",
+			conversationID, memberID, conversation.RoleMember,
+		); err != nil {
+			return conversation.Conversation{}, fmt.Errorf("add direct conversation member: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return conversation.Conversation{}, fmt.Errorf("commit direct conversation: %w", err)
+	}
+	return conversation.Conversation{ID: conversationID, Type: conversation.TypeDirect, DirectKey: directKey}, nil
+}
+
+func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (conversation.Conversation, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return conversation.Conversation{}, fmt.Errorf("begin group: %w", err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "INSERT INTO conversations (type) VALUES (?)", conversation.TypeGroup)
+	if err != nil {
+		return conversation.Conversation{}, fmt.Errorf("create group: %w", err)
+	}
+	id, err := result.LastInsertId()
+	if err != nil || id <= 0 {
+		return conversation.Conversation{}, fmt.Errorf("read group ID: %w", err)
+	}
+	conversationID := uint64(id)
+	members := append([]uint64{ownerID}, memberIDs...)
+	for index, memberID := range members {
+		role := conversation.RoleMember
+		if index == 0 {
+			role = conversation.RoleAdmin
+		}
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)",
+			conversationID, memberID, role,
+		); err != nil {
+			return conversation.Conversation{}, fmt.Errorf("add group member: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return conversation.Conversation{}, fmt.Errorf("commit group: %w", err)
+	}
+	return conversation.Conversation{ID: conversationID, Type: conversation.TypeGroup}, nil
+}
+
+func (r *ConversationMemberRepository) Conversation(ctx context.Context, conversationID uint64) (conversation.Conversation, error) {
+	var value conversation.Conversation
+	err := r.db.QueryRowContext(ctx, "SELECT id, type, COALESCE(direct_key, ''), created_at FROM conversations WHERE id = ?", conversationID).
+		Scan(&value.ID, &value.Type, &value.DirectKey, &value.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return conversation.Conversation{}, conversation.ErrConversationNotFound
+	}
+	if err != nil {
+		return conversation.Conversation{}, fmt.Errorf("find conversation: %w", err)
+	}
+	return value, nil
+}
+
+func (r *ConversationMemberRepository) MemberRole(ctx context.Context, conversationID, userID uint64) (conversation.Role, error) {
+	var role conversation.Role
+	err := r.db.QueryRowContext(ctx,
+		"SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ?", conversationID, userID,
+	).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", conversation.ErrNotMember
+	}
+	if err != nil {
+		return "", fmt.Errorf("find conversation member: %w", err)
+	}
+	return role, nil
+}
+
+func (r *ConversationMemberRepository) AddMember(ctx context.Context, conversationID, userID uint64, role conversation.Role) error {
+	if _, err := r.db.ExecContext(ctx,
+		"INSERT IGNORE INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)", conversationID, userID, role,
+	); err != nil {
+		return fmt.Errorf("add conversation member: %w", err)
+	}
+	return nil
+}
+
+func (r *ConversationMemberRepository) ListMessages(ctx context.Context, conversationID, after uint64, limit int) ([]conversation.Message, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT id, conversation_id, sequence, sender_id, content, created_at
+		FROM messages
+		WHERE conversation_id = ? AND sequence > ?
+		ORDER BY sequence ASC
+		LIMIT ?`, conversationID, after, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list conversation messages: %w", err)
+	}
+	defer rows.Close()
+	var messages []conversation.Message
+	for rows.Next() {
+		var message conversation.Message
+		if err := rows.Scan(&message.ID, &message.ConversationID, &message.Sequence, &message.SenderID, &message.Content, &message.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan conversation message: %w", err)
+		}
+		messages = append(messages, message)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate conversation messages: %w", err)
+	}
+	return messages, nil
+}
+
+var _ conversation.Repository = (*ConversationMemberRepository)(nil)
