@@ -32,7 +32,7 @@
 
 ---
 
-### 任务 1：领域服务与 MySQL 已读游标
+### Task 1: 领域服务与 MySQL 已读游标
 
 **文件：**
 - 修改：internal/conversation/service.go
@@ -476,7 +476,7 @@ git commit -m "feat: add conversation read state domain"
 
 ---
 
-### 任务 2：HTTP 已读接口
+### Task 2: HTTP 已读接口
 
 **文件：**
 - 修改：internal/transport/httpapi/conversation_handler_test.go
@@ -773,7 +773,7 @@ git commit -m "feat: expose conversation read state APIs"
 
 ---
 
-### 任务 3：协议文档与全量验证
+### Task 3: 协议文档与全量验证
 
 **文件：**
 - 修改：docs/protocol.md
