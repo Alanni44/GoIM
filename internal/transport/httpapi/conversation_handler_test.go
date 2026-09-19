@@ -178,12 +178,18 @@ func newConversationRouter(t *testing.T, conversations *httpConversationStore) (
 }
 
 type httpConversationStore struct {
-	member         bool
-	messages       []conversation.Message
-	limit          int
-	listCalls      int
-	conversationID uint64
-	afterSequence  uint64
+	member           bool
+	messages         []conversation.Message
+	limit            int
+	listCalls        int
+	conversationID   uint64
+	afterSequence    uint64
+	maxSequence      uint64
+	lastReadSequence uint64
+	updateReadCalls  int
+	readState        conversation.ReadState
+	updateReadErr    error
+	readStateErr     error
 
 	conversationErr  error
 	createGroupErr   error
@@ -208,7 +214,7 @@ func (s *httpConversationStore) Conversation(context.Context, uint64) (conversat
 	if s.conversationErr != nil {
 		return conversation.Conversation{}, s.conversationErr
 	}
-	return conversation.Conversation{ID: 7, Type: conversation.TypeGroup}, nil
+	return conversation.Conversation{ID: 7, Type: conversation.TypeGroup, MaxSequence: s.maxSequence}, nil
 }
 func (s *httpConversationStore) MemberRole(context.Context, uint64, uint64) (conversation.Role, error) {
 	if !s.member {
@@ -225,6 +231,24 @@ func (s *httpConversationStore) ListMessages(_ context.Context, conversationID, 
 	s.afterSequence = afterSequence
 	s.limit = limit
 	return s.messages, nil
+}
+
+func (s *httpConversationStore) UpdateLastReadSequence(_ context.Context, _, _ uint64, sequence uint64) (uint64, error) {
+	s.updateReadCalls++
+	if s.updateReadErr != nil {
+		return 0, s.updateReadErr
+	}
+	if sequence > s.lastReadSequence {
+		s.lastReadSequence = sequence
+	}
+	return s.lastReadSequence, nil
+}
+
+func (s *httpConversationStore) ReadState(context.Context, uint64) (conversation.ReadState, error) {
+	if s.readStateErr != nil {
+		return conversation.ReadState{}, s.readStateErr
+	}
+	return s.readState, nil
 }
 
 var _ conversation.Repository = (*httpConversationStore)(nil)

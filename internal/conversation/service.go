@@ -17,6 +17,7 @@ var (
 	ErrNotMember            = errors.New("not a conversation member")
 	ErrNotGroupAdmin        = errors.New("group administrator required")
 	ErrNotGroup             = errors.New("conversation is not a group")
+	ErrInvalidReadSequence  = errors.New("invalid read sequence")
 )
 
 type Type string
@@ -34,10 +35,22 @@ const (
 )
 
 type Conversation struct {
-	ID        uint64
-	Type      Type
-	DirectKey string
-	CreatedAt time.Time
+	ID          uint64
+	Type        Type
+	DirectKey   string
+	MaxSequence uint64
+	CreatedAt   time.Time
+}
+
+type MemberReadState struct {
+	UserID           uint64
+	LastReadSequence uint64
+}
+
+type ReadState struct {
+	ConversationID uint64
+	MaxSequence    uint64
+	Members        []MemberReadState
 }
 
 type Message struct {
@@ -57,6 +70,8 @@ type Repository interface {
 	MemberRole(ctx context.Context, conversationID, userID uint64) (Role, error)
 	AddMember(ctx context.Context, conversationID, userID uint64, role Role) error
 	ListMessages(ctx context.Context, conversationID, after uint64, limit int) ([]Message, error)
+	UpdateLastReadSequence(ctx context.Context, conversationID, userID, sequence uint64) (uint64, error)
+	ReadState(ctx context.Context, conversationID uint64) (ReadState, error)
 }
 
 type Service struct {
@@ -129,6 +144,52 @@ func (s *Service) ListMessages(ctx context.Context, userID, conversationID, afte
 	}
 	sort.Slice(messages, func(i, j int) bool { return messages[i].Sequence < messages[j].Sequence })
 	return messages, nil
+}
+
+func (s *Service) MarkRead(ctx context.Context, userID, conversationID, sequence uint64) (uint64, error) {
+	if userID == 0 || conversationID == 0 {
+		return 0, ErrNotMember
+	}
+	if sequence == 0 {
+		return 0, ErrInvalidReadSequence
+	}
+	if _, err := s.repository.MemberRole(ctx, conversationID, userID); err != nil {
+		if errors.Is(err, ErrNotMember) || errors.Is(err, ErrConversationNotFound) {
+			return 0, ErrNotMember
+		}
+		return 0, err
+	}
+	value, err := s.repository.Conversation(ctx, conversationID)
+	if err != nil {
+		if errors.Is(err, ErrConversationNotFound) {
+			return 0, ErrNotMember
+		}
+		return 0, err
+	}
+	if sequence > value.MaxSequence {
+		return 0, ErrInvalidReadSequence
+	}
+	return s.repository.UpdateLastReadSequence(ctx, conversationID, userID, sequence)
+}
+
+func (s *Service) GetReadState(ctx context.Context, userID, conversationID uint64) (ReadState, error) {
+	if userID == 0 || conversationID == 0 {
+		return ReadState{}, ErrNotMember
+	}
+	if _, err := s.repository.MemberRole(ctx, conversationID, userID); err != nil {
+		if errors.Is(err, ErrNotMember) || errors.Is(err, ErrConversationNotFound) {
+			return ReadState{}, ErrNotMember
+		}
+		return ReadState{}, err
+	}
+	state, err := s.repository.ReadState(ctx, conversationID)
+	if err != nil {
+		return ReadState{}, err
+	}
+	sort.Slice(state.Members, func(i, j int) bool {
+		return state.Members[i].UserID < state.Members[j].UserID
+	})
+	return state, nil
 }
 
 func directKey(userID, peerID uint64) string {

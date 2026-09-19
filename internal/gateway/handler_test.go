@@ -225,6 +225,14 @@ func (r *syncConversationRepository) ListMessages(context.Context, uint64, uint6
 	return append([]conversation.Message(nil), r.messages...), nil
 }
 
+func (*syncConversationRepository) UpdateLastReadSequence(context.Context, uint64, uint64, uint64) (uint64, error) {
+	return 0, errors.New("not implemented")
+}
+
+func (*syncConversationRepository) ReadState(context.Context, uint64) (conversation.ReadState, error) {
+	return conversation.ReadState{}, errors.New("not implemented")
+}
+
 func (f *fakeMessageClient) SendMessage(_ context.Context, request *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
 	f.request = request
 	return f.response, f.err

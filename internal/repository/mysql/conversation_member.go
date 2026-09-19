@@ -86,8 +86,10 @@ func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID 
 
 func (r *ConversationMemberRepository) Conversation(ctx context.Context, conversationID uint64) (conversation.Conversation, error) {
 	var value conversation.Conversation
-	err := r.db.QueryRowContext(ctx, "SELECT id, type, COALESCE(direct_key, ''), created_at FROM conversations WHERE id = ?", conversationID).
-		Scan(&value.ID, &value.Type, &value.DirectKey, &value.CreatedAt)
+	err := r.db.QueryRowContext(ctx,
+		"SELECT id, type, COALESCE(direct_key, ''), max_sequence, created_at FROM conversations WHERE id = ?",
+		conversationID,
+	).Scan(&value.ID, &value.Type, &value.DirectKey, &value.MaxSequence, &value.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return conversation.Conversation{}, conversation.ErrConversationNotFound
 	}
@@ -143,6 +145,56 @@ func (r *ConversationMemberRepository) ListMessages(ctx context.Context, convers
 		return nil, fmt.Errorf("iterate conversation messages: %w", err)
 	}
 	return messages, nil
+}
+
+func (r *ConversationMemberRepository) UpdateLastReadSequence(ctx context.Context, conversationID, userID, sequence uint64) (uint64, error) {
+	if _, err := r.db.ExecContext(ctx,
+		"UPDATE conversation_members SET last_read_sequence = GREATEST(last_read_sequence, ?) WHERE conversation_id = ? AND user_id = ?",
+		sequence, conversationID, userID,
+	); err != nil {
+		return 0, fmt.Errorf("update last read sequence: %w", err)
+	}
+	var stored uint64
+	err := r.db.QueryRowContext(ctx,
+		"SELECT last_read_sequence FROM conversation_members WHERE conversation_id = ? AND user_id = ?",
+		conversationID, userID,
+	).Scan(&stored)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, conversation.ErrNotMember
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read last read sequence: %w", err)
+	}
+	return stored, nil
+}
+
+func (r *ConversationMemberRepository) ReadState(ctx context.Context, conversationID uint64) (conversation.ReadState, error) {
+	rows, err := r.db.QueryContext(ctx, `
+		SELECT c.max_sequence, cm.user_id, cm.last_read_sequence
+		FROM conversations c
+		JOIN conversation_members cm ON cm.conversation_id = c.id
+		WHERE c.id = ?
+		ORDER BY cm.user_id ASC`, conversationID)
+	if err != nil {
+		return conversation.ReadState{}, fmt.Errorf("query conversation read state: %w", err)
+	}
+	defer rows.Close()
+
+	state := conversation.ReadState{ConversationID: conversationID}
+	for rows.Next() {
+		var member conversation.MemberReadState
+		if err := rows.Scan(&state.MaxSequence, &member.UserID, &member.LastReadSequence); err != nil {
+			return conversation.ReadState{}, fmt.Errorf("scan conversation read state: %w", err)
+		}
+		state.Members = append(state.Members, member)
+	}
+	if err := rows.Err(); err != nil {
+		return conversation.ReadState{}, fmt.Errorf("iterate conversation read state: %w", err)
+	}
+	if len(state.Members) == 0 {
+		return conversation.ReadState{}, conversation.ErrConversationNotFound
+	}
+	return state, nil
 }
 
 var _ conversation.Repository = (*ConversationMemberRepository)(nil)

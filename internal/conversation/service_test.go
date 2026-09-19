@@ -114,20 +114,108 @@ func TestListMessagesReturnsAscendingSequenceAndClampsLimit(t *testing.T) {
 	}
 }
 
+func TestMarkReadAdvancesSequence(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeDirect, MaxSequence: 12}
+	repository.members[memberKey{conversationID: 7, userID: 1}] = RoleMember
+	service := NewService(repository)
+
+	got, err := service.MarkRead(context.Background(), 1, 7, 10)
+	if err != nil {
+		t.Fatalf("MarkRead() error = %v", err)
+	}
+	if got != 10 || repository.readSequences[memberKey{conversationID: 7, userID: 1}] != 10 {
+		t.Fatalf("last read = %d, stored = %d; want 10", got, repository.readSequences[memberKey{conversationID: 7, userID: 1}])
+	}
+}
+
+func TestMarkReadDoesNotRegressSequence(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeDirect, MaxSequence: 12}
+	repository.members[memberKey{conversationID: 7, userID: 1}] = RoleMember
+	repository.readSequences[memberKey{conversationID: 7, userID: 1}] = 10
+	service := NewService(repository)
+
+	got, err := service.MarkRead(context.Background(), 1, 7, 4)
+	if err != nil || got != 10 {
+		t.Fatalf("MarkRead() = %d, %v; want 10, nil", got, err)
+	}
+}
+
+func TestMarkReadRejectsFutureSequence(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeDirect, MaxSequence: 12}
+	repository.members[memberKey{conversationID: 7, userID: 1}] = RoleMember
+	service := NewService(repository)
+
+	_, err := service.MarkRead(context.Background(), 1, 7, 13)
+	if !errors.Is(err, ErrInvalidReadSequence) {
+		t.Fatalf("MarkRead() error = %v, want ErrInvalidReadSequence", err)
+	}
+	if repository.updateReadCalls != 0 {
+		t.Fatalf("UpdateLastReadSequence calls = %d, want 0", repository.updateReadCalls)
+	}
+}
+
+func TestMarkReadRejectsNonMember(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeDirect, MaxSequence: 12}
+	service := NewService(repository)
+
+	_, err := service.MarkRead(context.Background(), 99, 7, 10)
+	if !errors.Is(err, ErrNotMember) {
+		t.Fatalf("MarkRead() error = %v, want ErrNotMember", err)
+	}
+}
+
+func TestGetReadStateRejectsNonMember(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeDirect, MaxSequence: 12}
+	service := NewService(repository)
+
+	_, err := service.GetReadState(context.Background(), 99, 7)
+	if !errors.Is(err, ErrNotMember) {
+		t.Fatalf("GetReadState() error = %v, want ErrNotMember", err)
+	}
+}
+
+func TestGetReadStateReturnsMembersOrderedByUserID(t *testing.T) {
+	repository := newMemoryRepository()
+	repository.conversations[7] = Conversation{ID: 7, Type: TypeGroup, MaxSequence: 12}
+	repository.members[memberKey{conversationID: 7, userID: 2}] = RoleMember
+	repository.members[memberKey{conversationID: 7, userID: 1}] = RoleAdmin
+	repository.readSequences[memberKey{conversationID: 7, userID: 1}] = 12
+	repository.readSequences[memberKey{conversationID: 7, userID: 2}] = 10
+	service := NewService(repository)
+
+	state, err := service.GetReadState(context.Background(), 1, 7)
+	if err != nil {
+		t.Fatalf("GetReadState() error = %v", err)
+	}
+	if state.ConversationID != 7 || state.MaxSequence != 12 {
+		t.Fatalf("state = %#v, want conversation 7 max 12", state)
+	}
+	if len(state.Members) != 2 || state.Members[0].UserID != 1 || state.Members[1].UserID != 2 {
+		t.Fatalf("members = %#v, want user IDs [1 2]", state.Members)
+	}
+}
+
 type memberKey struct {
 	conversationID uint64
 	userID         uint64
 }
 
 type memoryRepository struct {
-	conversations  map[uint64]Conversation
-	direct         map[string]Conversation
-	members        map[memberKey]Role
-	messages       map[uint64][]Message
-	directKey      string
-	limit          int
-	listCalls      int
-	createGroupErr error
+	conversations   map[uint64]Conversation
+	direct          map[string]Conversation
+	members         map[memberKey]Role
+	messages        map[uint64][]Message
+	readSequences   map[memberKey]uint64
+	directKey       string
+	limit           int
+	listCalls       int
+	updateReadCalls int
+	createGroupErr  error
 }
 
 func newMemoryRepository() *memoryRepository {
@@ -136,6 +224,7 @@ func newMemoryRepository() *memoryRepository {
 		direct:        make(map[string]Conversation),
 		members:       make(map[memberKey]Role),
 		messages:      make(map[uint64][]Message),
+		readSequences: make(map[memberKey]uint64),
 	}
 }
 
@@ -197,6 +286,31 @@ func (r *memoryRepository) ListMessages(_ context.Context, conversationID, after
 		}
 	}
 	return result, nil
+}
+
+func (r *memoryRepository) UpdateLastReadSequence(_ context.Context, conversationID, userID, sequence uint64) (uint64, error) {
+	r.updateReadCalls++
+	key := memberKey{conversationID: conversationID, userID: userID}
+	if sequence > r.readSequences[key] {
+		r.readSequences[key] = sequence
+	}
+	return r.readSequences[key], nil
+}
+
+func (r *memoryRepository) ReadState(_ context.Context, conversationID uint64) (ReadState, error) {
+	value, ok := r.conversations[conversationID]
+	if !ok {
+		return ReadState{}, ErrConversationNotFound
+	}
+	state := ReadState{ConversationID: conversationID, MaxSequence: value.MaxSequence}
+	for key := range r.members {
+		if key.conversationID == conversationID {
+			state.Members = append(state.Members, MemberReadState{
+				UserID: key.userID, LastReadSequence: r.readSequences[key],
+			})
+		}
+	}
+	return state, nil
 }
 
 var _ Repository = (*memoryRepository)(nil)
