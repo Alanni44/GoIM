@@ -201,6 +201,28 @@ func TestMarkConversationReadRejectsInvalidBody(t *testing.T) {
 	}
 }
 
+func TestMarkConversationReadRejectsTrailingJSON(t *testing.T) {
+	for _, body := range []string{`{"sequence":1}garbage`, `{"sequence":1} {"sequence":2}`} {
+		store := &httpConversationStore{member: true, maxSequence: 12}
+		router, token := newConversationRouter(t, store)
+		req := httptest.NewRequest(http.MethodPut, "/v1/conversations/7/read", bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+
+		router.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("body %q: status = %d, want 400; response=%s", body, rr.Code, rr.Body.String())
+		}
+		if store.updateReadCalls != 0 {
+			t.Fatalf("body %q: update calls = %d, want 0", body, store.updateReadCalls)
+		}
+		if got, want := rr.Body.String(), "{\"code\":\"invalid_request\",\"message\":\"invalid request\"}\n"; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	}
+}
+
 func TestConversationReadEndpointsMapRepositoryFailure(t *testing.T) {
 	tests := []struct {
 		method string

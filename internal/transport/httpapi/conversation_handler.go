@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -100,7 +101,13 @@ func (h *conversationHandler) markRead(c *gin.Context) {
 		return
 	}
 	var request markReadRequest
-	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
+	decoder := json.NewDecoder(c.Request.Body)
+	if decoder.Decode(&request) != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	var extra any
+	if !errors.Is(decoder.Decode(&extra), io.EOF) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
