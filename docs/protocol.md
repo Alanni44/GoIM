@@ -20,6 +20,16 @@ seconds.
 | `GET /v1/conversations/{id}/messages?after_sequence=&limit=` | `id` path; optional sequence and limit (max 100) | 200 `{messages:[{id,conversation_id,sequence,sender_id,content}]}` |
 | `POST /v1/groups` | `member_ids` | 201 `{conversation:{id,type}}` |
 | `POST /v1/groups/{id}/members` | `user_id` | 204 |
+| PUT /v1/conversations/{id}/read | id path; JSON sequence for the last message actually shown to the user | 200 {conversation_id,last_read_sequence} |
+| GET /v1/conversations/{id}/read-state | id path | 200 {conversation_id,max_sequence,members:[{user_id,last_read_sequence}]} |
+
+Read state is a per-member, monotonically increasing conversation cursor. A
+message is read by a member when last_read_sequence >= message.sequence.
+Clients must report the last sequence actually displayed to the user; they must
+not blindly copy the latest server sequence because a concurrent message may not
+have been seen. A zero or future sequence returns 400, and non-members receive
+403. Read state does not currently include a WebSocket READ frame, per-message
+receipt rows, or exact read timestamps.
 
 `cmd/api` wires the auth and conversation services to MySQL and exposes this
 HTTP contract in the integration Compose profile.
