@@ -20,8 +20,8 @@ seconds.
 | `GET /v1/conversations/{id}/messages?after_sequence=&limit=` | `id` path; optional sequence and limit (max 100) | 200 `{messages:[{id,conversation_id,sequence,sender_id,content}]}` |
 | `POST /v1/groups` | `member_ids` | 201 `{conversation:{id,type}}` |
 | `POST /v1/groups/{id}/members` | `user_id` | 204 |
-| PUT /v1/conversations/{id}/read | id path; JSON sequence for the last message actually shown to the user | 200 {conversation_id,last_read_sequence} |
-| GET /v1/conversations/{id}/read-state | id path | 200 {conversation_id,max_sequence,members:[{user_id,last_read_sequence}]} |
+| `PUT /v1/conversations/{id}/read` | `id` path; JSON `{"sequence":10}`, where `sequence` is the last message Sequence actually shown to the user | 200 `{conversation_id,last_read_sequence}` |
+| `GET /v1/conversations/{id}/read-state` | `id` path | 200 `{conversation_id,max_sequence,members:[{user_id,last_read_sequence}]}` |
 
 Read state is a per-member, monotonically increasing conversation cursor. A
 message is read by a member when last_read_sequence >= message.sequence.
