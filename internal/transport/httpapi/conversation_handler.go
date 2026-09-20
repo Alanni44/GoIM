@@ -84,6 +84,83 @@ func (h *conversationHandler) listMessages(c *gin.Context) {
 	}{Messages: response})
 }
 
+type markReadRequest struct {
+	Sequence uint64 `json:"sequence"`
+}
+
+func (h *conversationHandler) markRead(c *gin.Context) {
+	userID, ok := auth.UserIDFromContext(c.Request.Context())
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "unauthenticated", "authentication required")
+		return
+	}
+	conversationID, ok := pathUint64(c, "id")
+	if !ok {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	var request markReadRequest
+	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	sequence, err := h.service.MarkRead(c.Request.Context(), userID, conversationID, request.Sequence)
+	if errors.Is(err, conversation.ErrInvalidReadSequence) {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	if errors.Is(err, conversation.ErrNotMember) {
+		writeError(c, http.StatusForbidden, "forbidden", "conversation membership required")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeJSON(c, http.StatusOK, struct {
+		ConversationID   uint64 `json:"conversation_id"`
+		LastReadSequence uint64 `json:"last_read_sequence"`
+	}{ConversationID: conversationID, LastReadSequence: sequence})
+}
+
+type publicMemberReadState struct {
+	UserID           uint64 `json:"user_id"`
+	LastReadSequence uint64 `json:"last_read_sequence"`
+}
+
+func (h *conversationHandler) getReadState(c *gin.Context) {
+	userID, ok := auth.UserIDFromContext(c.Request.Context())
+	if !ok {
+		writeError(c, http.StatusUnauthorized, "unauthenticated", "authentication required")
+		return
+	}
+	conversationID, ok := pathUint64(c, "id")
+	if !ok {
+		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+		return
+	}
+	state, err := h.service.GetReadState(c.Request.Context(), userID, conversationID)
+	if errors.Is(err, conversation.ErrNotMember) {
+		writeError(c, http.StatusForbidden, "forbidden", "conversation membership required")
+		return
+	}
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	members := make([]publicMemberReadState, 0, len(state.Members))
+	for _, member := range state.Members {
+		members = append(members, publicMemberReadState{
+			UserID: member.UserID, LastReadSequence: member.LastReadSequence,
+		})
+	}
+	writeJSON(c, http.StatusOK, struct {
+		ConversationID uint64                  `json:"conversation_id"`
+		MaxSequence    uint64                  `json:"max_sequence"`
+		Members        []publicMemberReadState `json:"members"`
+	}{ConversationID: state.ConversationID, MaxSequence: state.MaxSequence, Members: members})
+}
+
 type publicConversation struct {
 	ID   uint64            `json:"id"`
 	Type conversation.Type `json:"type"`

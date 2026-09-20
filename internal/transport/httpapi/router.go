@@ -35,6 +35,8 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 		conversationHandler := &conversationHandler{service: conversations[0]}
 		groupHandler := &groupHandler{service: conversations[0]}
 		v1.POST("/conversations/direct", RequireUser(tokens), conversationHandler.createDirect)
+		v1.PUT("/conversations/:id/read", RequireUser(tokens), conversationHandler.markRead)
+		v1.GET("/conversations/:id/read-state", RequireUser(tokens), conversationHandler.getReadState)
 		v1.GET("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
 		v1.HEAD("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
 		v1.POST("/groups", RequireUser(tokens), groupHandler.create)

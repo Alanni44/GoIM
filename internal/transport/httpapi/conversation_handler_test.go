@@ -86,6 +86,159 @@ func TestConversationMessagesUsesGinPathAndQueryParameters(t *testing.T) {
 	}
 }
 
+func TestMarkConversationReadReturnsStoredSequence(t *testing.T) {
+	store := &httpConversationStore{member: true, maxSequence: 12}
+	router, token := newConversationRouter(t, store)
+	req := httptest.NewRequest(http.MethodPut, "/v1/conversations/7/read", bytes.NewBufferString(`{"sequence":10}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if got, want := rr.Body.String(), "{\"conversation_id\":7,\"last_read_sequence\":10}\n"; got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+}
+
+func TestMarkConversationReadRejectsFutureSequence(t *testing.T) {
+	store := &httpConversationStore{member: true, maxSequence: 12}
+	router, token := newConversationRouter(t, store)
+	req := httptest.NewRequest(http.MethodPut, "/v1/conversations/7/read", bytes.NewBufferString(`{"sequence":13}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest || store.updateReadCalls != 0 {
+		t.Fatalf("status = %d, update calls = %d; want 400, 0", rr.Code, store.updateReadCalls)
+	}
+}
+
+func TestConversationReadStateReturnsOrderedMemberCursors(t *testing.T) {
+	store := &httpConversationStore{
+		member: true,
+		readState: conversation.ReadState{
+			ConversationID: 7,
+			MaxSequence:    12,
+			Members: []conversation.MemberReadState{
+				{UserID: 2, LastReadSequence: 10},
+				{UserID: 1, LastReadSequence: 12},
+			},
+		},
+	}
+	router, token := newConversationRouter(t, store)
+	req := httptest.NewRequest(http.MethodGet, "/v1/conversations/7/read-state", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	var response struct {
+		ConversationID uint64 `json:"conversation_id"`
+		MaxSequence    uint64 `json:"max_sequence"`
+		Members        []struct {
+			UserID           uint64 `json:"user_id"`
+			LastReadSequence uint64 `json:"last_read_sequence"`
+		} `json:"members"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.ConversationID != 7 || response.MaxSequence != 12 ||
+		len(response.Members) != 2 || response.Members[0].UserID != 1 || response.Members[1].UserID != 2 {
+		t.Fatalf("response = %#v, want ordered members [1 2]", response)
+	}
+}
+
+func TestConversationReadEndpointsRejectNonMember(t *testing.T) {
+	tests := []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{method: http.MethodPut, path: "/v1/conversations/7/read", body: `{"sequence":1}`},
+		{method: http.MethodGet, path: "/v1/conversations/7/read-state"},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.method+testCase.path, func(t *testing.T) {
+			store := &httpConversationStore{member: false, maxSequence: 1}
+			router, token := newConversationRouter(t, store)
+			req := httptest.NewRequest(testCase.method, testCase.path, bytes.NewBufferString(testCase.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rr := httptest.NewRecorder()
+
+			router.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403; body=%s", rr.Code, rr.Body.String())
+			}
+		})
+	}
+}
+
+func TestMarkConversationReadRejectsInvalidBody(t *testing.T) {
+	for _, body := range []string{`{"sequence":0}`, `{"sequence":`} {
+		store := &httpConversationStore{member: true, maxSequence: 12}
+		router, token := newConversationRouter(t, store)
+		req := httptest.NewRequest(http.MethodPut, "/v1/conversations/7/read", bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+
+		router.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("body %q: status = %d, want 400; response=%s", body, rr.Code, rr.Body.String())
+		}
+		if got, want := rr.Body.String(), "{\"code\":\"invalid_request\",\"message\":\"invalid request\"}\n"; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+	}
+}
+
+func TestConversationReadEndpointsMapRepositoryFailure(t *testing.T) {
+	tests := []struct {
+		method string
+		path   string
+		body   string
+		store  *httpConversationStore
+	}{
+		{
+			method: http.MethodPut,
+			path:   "/v1/conversations/7/read",
+			body:   `{"sequence":1}`,
+			store:  &httpConversationStore{member: true, maxSequence: 1, updateReadErr: errors.New("database unavailable")},
+		},
+		{
+			method: http.MethodGet,
+			path:   "/v1/conversations/7/read-state",
+			store:  &httpConversationStore{member: true, readStateErr: errors.New("database unavailable")},
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.method+testCase.path, func(t *testing.T) {
+			router, token := newConversationRouter(t, testCase.store)
+			req := httptest.NewRequest(testCase.method, testCase.path, bytes.NewBufferString(testCase.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rr := httptest.NewRecorder()
+
+			router.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusInternalServerError {
+				t.Fatalf("status = %d, want 500; body=%s", rr.Code, rr.Body.String())
+			}
+			if got, want := rr.Body.String(), "{\"code\":\"internal_error\",\"message\":\"internal server error\"}\n"; got != want {
+				t.Fatalf("body = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestAddGroupMemberDoesNotRevealWhetherGroupExists(t *testing.T) {
 	for _, testCase := range []struct {
 		name            string
