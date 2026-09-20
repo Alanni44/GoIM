@@ -223,6 +223,26 @@ func TestMarkConversationReadRejectsTrailingJSON(t *testing.T) {
 	}
 }
 
+func TestMarkConversationReadRejectsUnknownField(t *testing.T) {
+	store := &httpConversationStore{member: true, maxSequence: 12}
+	router, token := newConversationRouter(t, store)
+	req := httptest.NewRequest(http.MethodPut, "/v1/conversations/7/read", bytes.NewBufferString(`{"sequence":1,"unexpected":true}`))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rr := httptest.NewRecorder()
+
+	router.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; response=%s", rr.Code, rr.Body.String())
+	}
+	if store.updateReadCalls != 0 {
+		t.Fatalf("update calls = %d, want 0", store.updateReadCalls)
+	}
+	if got, want := rr.Body.String(), "{\"code\":\"invalid_request\",\"message\":\"invalid request\"}\n"; got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+}
+
 func TestConversationReadEndpointsMapRepositoryFailure(t *testing.T) {
 	tests := []struct {
 		method string

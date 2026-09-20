@@ -102,6 +102,7 @@ func (h *conversationHandler) markRead(c *gin.Context) {
 	}
 	var request markReadRequest
 	decoder := json.NewDecoder(c.Request.Body)
+	decoder.DisallowUnknownFields()
 	if decoder.Decode(&request) != nil {
 		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
