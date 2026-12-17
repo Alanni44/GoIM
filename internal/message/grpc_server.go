@@ -21,6 +21,12 @@ func (s *GRPCServer) SendMessage(ctx context.Context, req *imv1.SendMessageReque
 		return nil, status.Error(codes.InvalidArgument, "sender_id, conversation_id, client_message_id and content are required")
 	}
 	result, err := s.service.Send(ctx, req.GetSenderId(), req.GetClientMessageId(), req.GetConversationId(), req.GetContent())
+	if errors.Is(err, ErrInvalidMessage) {
+		return nil, status.Error(codes.InvalidArgument, "invalid message fields or lengths")
+	}
+	if errors.Is(err, ErrIdempotencyConflict) {
+		return nil, status.Error(codes.AlreadyExists, "client message ID used for a different request")
+	}
 	if errors.Is(err, conversation.ErrNotMember) {
 		return nil, status.Error(codes.PermissionDenied, "not a conversation member")
 	}

@@ -1,0 +1,69 @@
+=== RUN   TestConcurrentSendAndJoinShareHistoryAndRecipientBoundary
+--- PASS: TestConcurrentSendAndJoinShareHistoryAndRecipientBoundary (1.18s)
+=== RUN   TestGroupAdmissionRequiresConsentAndStartsHistoryAtAcceptance
+--- PASS: TestGroupAdmissionRequiresConsentAndStartsHistoryAtAcceptance (1.95s)
+=== RUN   TestConcurrentAdmissionsCannotBypassConsentThreshold
+--- PASS: TestConcurrentAdmissionsCannotBypassConsentThreshold (1.72s)
+=== RUN   TestCreateLargeGroupDoesNotBypassConsent
+--- PASS: TestCreateLargeGroupDoesNotBypassConsent (1.70s)
+=== RUN   TestGroupInvitationHTTPAndWebSocketVisibility
+[GIN-debug] [WARNING] Running in "debug" mode. Switch to "release" mode in production.
+ - using env:	export GIN_MODE=release
+ - using code:	gin.SetMode(gin.ReleaseMode)
+
+[GIN-debug] GET    /v1/conversations         --> goim/internal/transport/httpapi.(*conversationHandler).listConversations-fm (3 handlers)
+[GIN-debug] POST   /v1/conversations/direct  --> goim/internal/transport/httpapi.(*conversationHandler).createDirect-fm (3 handlers)
+[GIN-debug] PUT    /v1/conversations/:id/read --> goim/internal/transport/httpapi.(*conversationHandler).markRead-fm (3 handlers)
+[GIN-debug] GET    /v1/conversations/:id/read-state --> goim/internal/transport/httpapi.(*conversationHandler).getReadState-fm (3 handlers)
+[GIN-debug] GET    /v1/conversations/:id/messages --> goim/internal/transport/httpapi.(*conversationHandler).listMessages-fm (3 handlers)
+[GIN-debug] HEAD   /v1/conversations/:id/messages --> goim/internal/transport/httpapi.(*conversationHandler).listMessages-fm (3 handlers)
+[GIN-debug] POST   /v1/groups                --> goim/internal/transport/httpapi.(*groupHandler).create-fm (4 handlers)
+[GIN-debug] POST   /v1/groups/:id/members    --> goim/internal/transport/httpapi.(*groupHandler).addMember-fm (4 handlers)
+[GIN-debug] GET    /v1/group-invitations     --> goim/internal/transport/httpapi.(*groupHandler).listInvitations-fm (3 handlers)
+[GIN-debug] PUT    /v1/group-invitations/:id --> goim/internal/transport/httpapi.(*groupHandler).respondInvitation-fm (4 handlers)
+[GIN-debug] [WARNING] Running in "debug" mode. Switch to "release" mode in production.
+ - using env:	export GIN_MODE=release
+ - using code:	gin.SetMode(gin.ReleaseMode)
+
+[GIN-debug] GET    /ws                       --> goim/internal/gateway.NewHandler.func1 (1 handlers)
+--- PASS: TestGroupInvitationHTTPAndWebSocketVisibility (1.74s)
+=== RUN   TestDeclinedInvitationCannotBeAcceptedOrReused
+--- PASS: TestDeclinedInvitationCannotBeAcceptedOrReused (1.79s)
+=== RUN   TestListUserConversationsOnlyReturnsMemberships
+--- PASS: TestListUserConversationsOnlyReturnsMemberships (0.88s)
+=== RUN   TestNextSequenceIsMonotonic
+--- PASS: TestNextSequenceIsMonotonic (0.89s)
+=== RUN   TestDeduplicationRejectsChangedRequest
+--- PASS: TestDeduplicationRejectsChangedRequest (0.87s)
+=== RUN   TestOutboxClaimsOnlyOldestUnpublishedEventPerConversation
+--- PASS: TestOutboxClaimsOnlyOldestUnpublishedEventPerConversation (0.85s)
+=== RUN   TestMessageRepositoryConcurrentDuplicateSendPersistsOnce
+--- PASS: TestMessageRepositoryConcurrentDuplicateSendPersistsOnce (0.90s)
+=== RUN   TestMessageRepositorySnapshotsRecipientsInOutboxPayload
+--- PASS: TestMessageRepositorySnapshotsRecipientsInOutboxPayload (0.89s)
+=== RUN   TestOutboxClaimDoesNotBlockNewMessageEvents
+--- PASS: TestOutboxClaimDoesNotBlockNewMessageEvents (0.92s)
+=== RUN   TestReadStatePersistsMonotonicMemberCursor
+--- PASS: TestReadStatePersistsMonotonicMemberCursor (0.92s)
+=== RUN   TestReadStateRejectsFutureSequence
+--- PASS: TestReadStateRejectsFutureSequence (0.89s)
+=== RUN   TestRetryMessageTransactionRetriesRolledBackDeadlocks
+--- PASS: TestRetryMessageTransactionRetriesRolledBackDeadlocks (0.06s)
+=== RUN   TestRetryMessageTransactionBoundedAndCancelable
+=== RUN   TestRetryMessageTransactionBoundedAndCancelable/deadlock
+=== RUN   TestRetryMessageTransactionBoundedAndCancelable/permanent
+=== RUN   TestRetryMessageTransactionBoundedAndCancelable/canceled
+--- PASS: TestRetryMessageTransactionBoundedAndCancelable (0.07s)
+    --- PASS: TestRetryMessageTransactionBoundedAndCancelable/deadlock (0.07s)
+    --- PASS: TestRetryMessageTransactionBoundedAndCancelable/permanent (0.00s)
+    --- PASS: TestRetryMessageTransactionBoundedAndCancelable/canceled (0.00s)
+PASS
+ok  	goim/internal/repository/mysql	19.258s
+=== RUN   TestKafkaProducerKeepsConversationOnOnePartition
+--- PASS: TestKafkaProducerKeepsConversationOnOnePartition (0.00s)
+=== RUN   TestPublisherPublishesConversationKeyAndMarksOnlySuccessfulEvents
+--- PASS: TestPublisherPublishesConversationKeyAndMarksOnlySuccessfulEvents (0.00s)
+=== RUN   TestPublisherLeavesEventUnpublishedForReplayAfterFailure
+--- PASS: TestPublisherLeavesEventUnpublishedForReplayAfterFailure (0.00s)
+PASS
+ok  	goim/internal/outbox	0.208s

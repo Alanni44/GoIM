@@ -447,3 +447,11 @@ func (s *httpConversationStore) ReadState(context.Context, uint64) (conversation
 }
 
 var _ conversation.Repository = (*httpConversationStore)(nil)
+
+func (s *httpConversationStore) MemberHistoryBoundary(context.Context, uint64, uint64) (uint64, error) {
+	return 0, nil
+}
+
+func (r *httpConversationStore) ListUserConversations(context.Context, uint64) ([]conversation.Summary, error) {
+	return nil, nil
+}

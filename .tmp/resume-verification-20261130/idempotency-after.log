@@ -1,0 +1,2 @@
+starting idempotency
+idempotency {"changed_content_permanent_error":true,"identical_attempts":20,"passed":true,"persisted_rows":1,"same_id_and_sequence":true}

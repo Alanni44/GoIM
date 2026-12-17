@@ -33,6 +33,9 @@ func NewService(store Store, metrics ...*observability.Metrics) *Service {
 }
 
 func (s *Service) Send(ctx context.Context, senderID uint64, clientMessageID string, conversationID uint64, content string) (Result, error) {
+	if err := ValidateSend(senderID, clientMessageID, conversationID, content); err != nil {
+		return Result{}, err
+	}
 	started := time.Now()
 	result, err := s.store.Send(ctx, senderID, clientMessageID, conversationID, content)
 	if s.metrics != nil {

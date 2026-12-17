@@ -1,0 +1,450 @@
+[
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\auth\\jwt.go",
+    "Hash": "E5925CB54C92E8BFC8192FE5CEA78D651D8133C89CCD923CD85415EBFD36B925"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\auth\\password.go",
+    "Hash": "31A2772C0E784D91599B0984445309316E5D05EA4D124E137B1A2C279C3D322D"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\auth\\service_test.go",
+    "Hash": "6BCD90D5D0A9C3A15BB8E973EC813E52F302A639851804ADB1C9AA2A870F0C75"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\auth\\service.go",
+    "Hash": "68209260EC75E5591E74C6358A276D96C06EDBAE5644B8FAADF7697ABA62B13D"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\config\\config_test.go",
+    "Hash": "EFFDC49FE268E8594A7114E86302025C1EDE991BFDA0FA7FEF733401315D26F6"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\config\\config.go",
+    "Hash": "658F5CD444835EABA06E95A6E2820E44859575A975051DE58C99B84FF429491C"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\config\\testdata\\missing-gateway-address.yaml",
+    "Hash": "CA5C108DC5583D075770EC286AFA50CB277EFBB81C4A7CE53616D0F9D35DE224"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\config\\testdata\\missing-gateway-advertise-address.yaml",
+    "Hash": "E6589582FC612D8FEE56D1B46DC8790E9E19B146EE2F38AD367738C456E4AA30"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\config\\testdata\\missing-message-address.yaml",
+    "Hash": "1AC6B0EEFCF2215511B9CF430190FF41021CC81C3A6F8D8A1F481455A1203B1B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\conversation\\admission_test.go",
+    "Hash": "55DA250920DF22AC7B6524F45690C88AC8C77BDF1F70D973D24DCE9B11F8B917"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\conversation\\admission.go",
+    "Hash": "0F3BE18A03D0ABD91F5243305FBABE2FCDCAA7C9AD1B58FC6E29F0A74252B4B4"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\conversation\\service_test.go",
+    "Hash": "DE35384D78D50A3F9DDCEF42A0214D097DF69814B061FF7DFAC4206AB7CEB6C0"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\conversation\\service.go",
+    "Hash": "2FE1784C139873DF1F883183132B9A366365BD82F5FC6B94B2A906770E90C086"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\connection.go",
+    "Hash": "5CA51E80DD5CE1DA785D110B19E1FF7BB0F53717183D8E891489414347845D24"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\grpc_server_test.go",
+    "Hash": "59ACF66AE0344F2FA72C95A220E38D7FAB45C10CD8F237B723A41C8F1837D8A1"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\grpc_server.go",
+    "Hash": "D343AEB6021F7D48081F4E248A9818BBBB8241E738FAE248D6A854A218603DAC"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\handler_test.go",
+    "Hash": "8F177BC0875FE7C80ADBA57A960339EA7DF7AF718FCF993A58B3877AB02643AD"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\handler.go",
+    "Hash": "EF1DE452359AC0D0F30DEEC06C1FDCCABD82CD09E83C1D82E9318192C543D1F1"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\hardening_test.go",
+    "Hash": "829B276D502CEEB83958D9D2CDD6E93538DCC426E918BB41895916ABC01B4542"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\heartbeat.go",
+    "Hash": "B5BD7ED5DE8F86B2B9F892E28C6AAC8C20C46708F78BA87665E51B326483D4C4"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\manager_benchmark_test.go",
+    "Hash": "D1ABD4735F5510417D4D490F7B5917513954FA2284171EDE9B0B25EA797B8320"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\manager_test.go",
+    "Hash": "9F2DFF9E778F7F96E5BAC7844367DFD73D2AC5CF990F9ADCB98140E468737C3A"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\manager.go",
+    "Hash": "1E347368AF050B00F198A215D3C0BAC82465B760A2F5840093A845B111DAFBDB"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\gateway\\send_error_test.go",
+    "Hash": "9F9E638F1584DDC9FE750940FEC333AB9922A806BDFCF94F2976BEFAEEE15CD5"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\health\\server_test.go",
+    "Hash": "0613716E977D85C91D876C2465FE507E8B4EDF9AA2F8661A5032FAAB901D022D"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\health\\server.go",
+    "Hash": "2E3042C640F0594F7B7002358014F74FE0B8EFBB08ABDA6D9F69E2350E4C1238"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\client.go",
+    "Hash": "AC9BF23249ED7393B40F60B7AF1D2F264BC91BBB532430DAAEC8EEC40AF7D4B8"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\grpc_server_test.go",
+    "Hash": "ECB961B2CA62E9AB27F3C9605A825B8C8C3A13B66BE8E09C7D214CEA807660ED"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\grpc_server.go",
+    "Hash": "604B68561B9B0D85D551AC8D0C777C79C9DB36A637EF22836C29B62F64BC8050"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\service_test.go",
+    "Hash": "7803A9DD54174D85993921E0999364375E5CED04D048AC0411C5EDC269C32F80"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\service.go",
+    "Hash": "DF3BE31C9DF8A48853D2D12560649760608E7CDF23B16CCC67AE4640CCCD1EC7"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\validation_test.go",
+    "Hash": "AC85150C62CA06BF0AF7B9C6CA1B6AEB0D91A53DDD9188DE5E44A554AB6A5756"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\message\\validation.go",
+    "Hash": "253DB735D1A1F2E6305ADB1E63F5BDFE029CB2B3BC95518D9DF5946A12FB8CE3"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\observability\\health.go",
+    "Hash": "EF3F2B29742BF846DA092EFCD900B7C2FEC6E997B2672A873747179BF176C8A6"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\observability\\logging_test.go",
+    "Hash": "4F7227A94254FBEA2F64141DDEAB8D862778F1A0925E2097C1D901E243032EA9"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\observability\\logging.go",
+    "Hash": "86F6C4309AEEBEB800B6E7A99DC221E59280F40819818513A9DD33CCF51A2331"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\observability\\metrics_test.go",
+    "Hash": "207B47F519AD2BB348C6C3841B160DF91CE1785B4D048F2FC95BA16DA2A4CA44"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\observability\\metrics.go",
+    "Hash": "C90C854A8F37DBB22A5B4E89C1D4C8399E114512E2D4C0B3317F2B7E842BAD6A"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\outbox\\hardening_test.go",
+    "Hash": "8090B6DD4E9107DB5C67170E0250AA1A58EEF0BF92BA11B543ABEC0A9D435779"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\outbox\\publisher_test.go",
+    "Hash": "87E6B4818FBB5BF81ECD09A6EC3E3852629E4D5C97CCA9164695E65ADCD356F8"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\outbox\\publisher.go",
+    "Hash": "88CFE177185D5A900F2CC7151569030BB5DFE00A937782447DF7C356062535EC"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\outbox\\repository.go",
+    "Hash": "12C3440A2295CFF37CE5B33B418F0B33878D30482510D9DDE5F9587C5CC8D66B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\presence\\hardening_test.go",
+    "Hash": "A16F55E81DFB944495E5355B214AADE04C1054960EB906308F02DC80D3BA9DB7"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\presence\\heartbeat.go",
+    "Hash": "AF1B32F662F05351DC5CD7B0A0FDE0252D42C2FBC938D9651558E7E69FF45C36"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\presence\\repository_test.go",
+    "Hash": "24BD5C7C30EB8070D1BF1029B90088E1D03DB004CE316DBA29133EF5748ED97C"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\presence\\repository.go",
+    "Hash": "712BED7C353B7DF43226BA6EFD116D173E502A2D2713F022EC7A8158EBA381EA"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\push\\consumer_test.go",
+    "Hash": "9706BE11895E2FFD7865E505321CD14A98280010EC42EF3D7A4DA0F9A815AC5B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\push\\consumer.go",
+    "Hash": "44860C105C3EDE0B2A7D556893227B5BBEB236ED023A9C1C0FC56C7934656648"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\push\\service_test.go",
+    "Hash": "03570B5FE47D969A0754CCB0525290B36D99B99F2EC5AE780824A6A66ACB2998"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\push\\service.go",
+    "Hash": "CA7022D97EDFE7E747815F123DCB2ED74127EBF80F372C1887BE19EDB40F0CBF"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\ratelimit\\limiter_test.go",
+    "Hash": "1D5E5C30136DC6138C4864176C1BC955FA71399C04CA4BF70E3226CD8E9A7DEF"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\ratelimit\\limiter.go",
+    "Hash": "3D6226E675ABAB5774BA3B1F1BC2ADD31B341A91383A27B8336698CC6A5A9EF3"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\admission_test.go",
+    "Hash": "6E8677B97EE0899479CE9AEE8D536DCCDF40E477FF60207411ACCC6C0C5B0FB4"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\admission_transport_test.go",
+    "Hash": "10AA1329DC15A0B2709AAD4B3DB9A6B4D6E903D8BC97F61C10C3EC79B4792DC5"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\admission.go",
+    "Hash": "573FA779700A392F41992FE9BA85CD43C2F8B28F5337B272B764638C19D82DC3"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\conversation_list_test.go",
+    "Hash": "43EB8D7585FF3CC60BF7255C82B06CCFCAD540E3782CA8A8AEB205C24D353E6B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\conversation_member.go",
+    "Hash": "11602A8083E65ED005F40982CDD46CC49C16C000B0681050109BD45817DAA395"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\conversation_test.go",
+    "Hash": "44D59DB05351A495702770DF2E1621B2357C9938984E5461A221A00C07211247"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\conversation.go",
+    "Hash": "4881E2224AEEA0FCC38661062359B52D65D6CFB67218E1223264DE65D81BE67C"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\db.go",
+    "Hash": "30E444ABBE7B2FDD50BDF2B1D7C17C05CCCB5AB1A9CB9ECC226C197090D454C4"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\message_conflict_test.go",
+    "Hash": "051247FB74D1124A4F18CDDA071F6247CFE61141C05E4D030F927C24CB87CF11"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\message_test.go",
+    "Hash": "DA737C32CC2C1D546A63344775D4308DC6F05C6BFAA27CF4672098C501E88DDA"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\message.go",
+    "Hash": "7A03E61BB90BFCBCB8D2AA6EEE8C5804904331581F45DA99D527F7F5BD735D71"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\outbox_send_test.go",
+    "Hash": "F9B705ED9408CC77B059A5886CE7691BE724B6E768392A294FDA98C8D0E2896E"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\read_state_test.go",
+    "Hash": "E87C3FAF1238B44B7D4885C6BCBAC54B53B7B986F1E5B70C311EE4255230868D"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\retry_test.go",
+    "Hash": "090C5E5785954EFA3D42505A7EEB01A2FC40FA41B8470F63F3E83AAD03C682D2"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\repository\\mysql\\user.go",
+    "Hash": "FE890A8F14F7D8D8B69A28912A4C56D41D0CD1BB7F4A57F5F3E93BECA3A6EB13"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\rpcsecurity\\security_test.go",
+    "Hash": "9E73A91198B6548D2B0808662D1C31B10A22E2A590E44323D3F418E381616096"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\rpcsecurity\\security.go",
+    "Hash": "39A5115E4849B16C9497CC30545B46B53A34F973FBF78BC2CDD00666D3046044"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\abuse_regression_test.go",
+    "Hash": "59E1043A0E97F37E9E13CB1D207B958106765C24CAC3EC2F86A6C11D233938CB"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\abuse_test.go",
+    "Hash": "CC5C918BA27DFC7EAFAE9D1713B513288E4ABA2459DE73F9AD90036CB86AF758"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\abuse.go",
+    "Hash": "E07D47CDFA08ADCA06532D8FAEA49E7893D655E00AC60061E1B459C9309CE96B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\auth_handler_test.go",
+    "Hash": "8B5BFD77960ADE11799CC6684D9ED190743B012CAFC8C877D8AFA92AFEC0242E"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\auth_handler.go",
+    "Hash": "C82023A7A5A054495A930D0BEDEEB43A53AEC1BFFD070327600954CFF0FC5BE2"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\conversation_handler_test.go",
+    "Hash": "FFE873217A7D1A24AA0186DAA70CF6089D06456C011DF40D25FB935FAB32CA4F"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\conversation_handler.go",
+    "Hash": "41334D40EBCE7DB90D8B5C30A9F3453F79123A985AA5A5A24C23406429E75C1C"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\errors.go",
+    "Hash": "983325ABEB31116E2D7F9356631AF92A44028435B3413FE30245A805881139D5"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\group_admission_test.go",
+    "Hash": "D9B5506F98E559258C2A3376B63D8E7EFB4F4A75B220A2FFA1F56388BBE64D6B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\group_handler.go",
+    "Hash": "5BEAAEC7977086D821E1FB566E4D3AEE521B14F806B0DE2703E4A5216FB786AF"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\invitation_handler.go",
+    "Hash": "6CFA3EC35B689D649EBB2CA09E763641F600B162F54477E8D5FA14C3FBD45BB2"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\httpapi\\router.go",
+    "Hash": "C8A77C6454E09FA0AA9F25CC4005A7AB4AE130820E353EE920D5A67805D8D6B2"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\ws\\frame.go",
+    "Hash": "12A0A05881EE3780866411D39A3C79DD8E4F9E72BD14AF8B3CF5278DCCBD065C"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\ws\\validate_test.go",
+    "Hash": "59E9B21D0C727E712ECE82EB6C4022E18A19EA5F93CFD4D343ACC3A4B370FE5E"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\transport\\ws\\validate.go",
+    "Hash": "4C4A386C049A84615F6175EF6065FFA19D54B6F3A914E1763CCFFDC9657217BD"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\worker\\supervisor_test.go",
+    "Hash": "E47D399C1DD47FFF5955FD2DC265B28D0AF3C61A9FB9633CA86454C364D74404"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\internal\\worker\\supervisor.go",
+    "Hash": "F201D1228EE95A977B5F97AA4B02D929870687441A4DC01DE98AE420DE39D98B"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\api\\main_test.go",
+    "Hash": "9C13D8012AC79FBA28012BEE6FEE93FE187D27BC53B00428876E2A3DBFA9AF3A"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\api\\main.go",
+    "Hash": "E77C4227E2C6FEBFBF29536F25F6D36159099C88C1F3D67D951A865E67DFA47D"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\gateway\\main.go",
+    "Hash": "5E627B639C43DF9060DE5C74D6C8DEC0CE33673BCA49D005FC52B4B05C58ADDD"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\message\\main.go",
+    "Hash": "71FC8322BE6F6A8604612AC0120CDD3486654D717243E1A6302C3504D613834E"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\outbox\\main.go",
+    "Hash": "B8290B01E7C4E97A0958671AE0B54567EAC1B956D5845CB35B0649776B8778D0"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\push\\main.go",
+    "Hash": "1423E67CBF06AEB4A3DA645DBC5538EE53AB941867941C9410942090CD863EEC"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\web\\main_test.go",
+    "Hash": "1291C6217156DC5DB47F0E00826C0C0BE63B46F4850CC8801856F54606F97DFB"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\cmd\\web\\main.go",
+    "Hash": "FC97A8D2D88ACB6068876DCE28DBF54129D0986655CFBDCB698804727F32F1DA"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\api\\proto\\im\\v1\\message_grpc.pb.go",
+    "Hash": "6192B9512E601F179A125DCFDEA6783D8E2B933E3D6525CA38746614C3D1B3C0"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\api\\proto\\im\\v1\\message.pb.go",
+    "Hash": "51EB9F2F6A9969D95DDD7A1C3C07377E39A37EA8CD2997A2DF9DE6743CE04339"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\api\\proto\\im\\v1\\message.proto",
+    "Hash": "4CD96CE93EFDB1712929F6758BD9FAA69B941A0080DB5A1DE580FAE58460A99F"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\configs\\config.example.yaml",
+    "Hash": "F3FBA0916F03F7F6125D6BC44E6539973BF17B6AF7B825BD6FCCDB9D87250465"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\configs\\integration-gateway-1.yaml",
+    "Hash": "A0C7C9419DB0B09574BB3281389B215B78AF8001B27E8BC6E085B4F130FE44F7"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\configs\\integration-gateway-2.yaml",
+    "Hash": "B4D28FD090604FB80CF40911012BD2578E393185A063DE8DCFA8D866335132C7"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000001_initial.down.sql",
+    "Hash": "A546C364A271AA26F744D80BE46E0F1DF458683A07F496F918EDCCA026D4DCEF"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000001_initial.up.sql",
+    "Hash": "B0D9C8D28513A237BC1685765A67F9734EA8981F89A27C84BA3F0FA847BBF669"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000002_conversation_direct_key.down.sql",
+    "Hash": "D9D9CE927D4C8DEFD14E65282853C29A5F1C370823AF3473E188376463122EA7"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000002_conversation_direct_key.up.sql",
+    "Hash": "EBF4E437237B2ABE1CDACE2E74FF186A211B66BFF25725CA72D3D44D5A255984"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000003_message_id_allocations.down.sql",
+    "Hash": "373DE2172314D6341F2F1088770E8F9F0A039E2911352490BBD82B22A30D384A"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000003_message_id_allocations.up.sql",
+    "Hash": "E9896EE6429417866F2378650A9093F57E75C84DCD6E6E5CFC98B740F285B85E"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000004_outbox_key_order.down.sql",
+    "Hash": "CC1084F2B375D5B47382BB7B0B0E083AE1F5DA7FF44A7B30713871F74643D6F2"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000004_outbox_key_order.up.sql",
+    "Hash": "EEDDB48E60E0DF2A7938F9DFADDBEC6E58A81C3CDCD13A59E76B011926F786E3"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000005_group_admission.down.sql",
+    "Hash": "1C5C296A472538A1968CE8FCE8F653AB86DCC1AEF24B7AFFCE250BF68E1B1A75"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\migrations\\000005_group_admission.up.sql",
+    "Hash": "96AA36D53A4054EAFA842932C39C251A193683F6AD9E48F5478205CCF76C10C2"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\go.mod",
+    "Hash": "AF19C55D0C5A224AD9597BC98D6B690A99F9AEAEA55825640261919516857878"
+  },
+  {
+    "Path": "D:\\GoLand 2025.2.4\\GoIM\\go.sum",
+    "Hash": "1770AB83A8CC5E7D591A6460C87AFAF235EE4EDF0AE3FD130923B96C889A437B"
+  }
+]

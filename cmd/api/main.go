@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"github.com/redis/go-redis/v9"
 	"log"
 	"net/http"
 	"os"
@@ -56,9 +57,17 @@ func run(service string) {
 	tokens := auth.NewTokenManager(jwtSecret, 24*time.Hour)
 	authService := auth.NewService(mysql.NewUserRepository(db), tokens)
 	conversationService := conversation.NewService(mysql.NewConversationMemberRepository(db))
-	router := httpapi.NewRouter(authService, tokens, nil, conversationService)
+	redisAddress := os.Getenv("GOIM_REDIS_ADDR")
+	if redisAddress == "" {
+		redisAddress = "127.0.0.1:6379"
+	}
+	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
+	defer redisClient.Close()
+	protection := httpapi.NewProtection(httpapi.RedisAttemptStore{Client: redisClient}, 16)
+	router := httpapi.NewRouterWithProtection(authService, tokens, nil, protection, conversationService)
 	observability.RegisterRoutes(router, observability.NewMetrics(), observability.NewHealthWithProbes(
 		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
+		observability.Bounded(time.Second, func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }),
 	))
 	server := newHTTPServer(c.HTTPAddr, router)
 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)

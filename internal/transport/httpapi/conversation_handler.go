@@ -218,3 +218,18 @@ func queryLimit(c *gin.Context) (int, bool) {
 	}
 	return limit, true
 }
+
+func (h *conversationHandler) listConversations(c *gin.Context) {
+	userID, _ := auth.UserIDFromContext(c.Request.Context())
+	values, err := h.service.ListUserConversations(c.Request.Context(), userID)
+	if err != nil {
+		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	if values == nil {
+		values = []conversation.Summary{}
+	}
+	writeJSON(c, http.StatusOK, struct {
+		Conversations []conversation.Summary `json:"conversations"`
+	}{values})
+}

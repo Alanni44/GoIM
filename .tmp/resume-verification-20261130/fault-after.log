@@ -1,0 +1,2 @@
+starting fault
+kafka_pause {"ack_latency":{"p50_ms":13.9553,"p95_ms":18.584,"p99_ms":18.584},"acked_while_paused":10,"http_history_count":10,"passed":true,"pause_seconds":10.0035118,"persisted_while_paused":10,"recovery_seconds":2.6820936,"sequences":[1,2,3,4,5,6,7,8,9,10],"unique_recovered":10,"unpublished_while_paused":10,"websocket_sync_count":10}

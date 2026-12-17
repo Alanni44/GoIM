@@ -1,0 +1,619 @@
+# Review package: fa13893..2daecfd
+
+## Commits
+2daecfd docs: record shutdown fix verification
+523b5fc fix: join service shutdown
+d8200ac docs: record Task 1 verification
+3523ba3 chore: bootstrap GoIM services
+
+## Files changed
+ .env.example                                       |  6 +++
+ .superpowers/sdd/task-1-report.md                  | 62 ++++++++++++++++++++++
+ Dockerfile                                         |  6 +++
+ Makefile                                           | 16 ++++++
+ cmd/api/main.go                                    | 38 +++++++++++++
+ cmd/gateway/main.go                                | 38 +++++++++++++
+ cmd/message/main.go                                | 38 +++++++++++++
+ cmd/outbox/main.go                                 | 38 +++++++++++++
+ cmd/push/main.go                                   | 38 +++++++++++++
+ configs/config.example.yaml                        |  3 ++
+ deploy/docker-compose.yml                          | 43 +++++++++++++++
+ go.mod                                             |  5 ++
+ go.sum                                             |  4 ++
+ internal/config/config.go                          | 37 +++++++++++++
+ internal/config/config_test.go                     | 13 +++++
+ .../config/testdata/missing-gateway-address.yaml   |  2 +
+ internal/health/server.go                          | 35 ++++++++++++
+ internal/health/server_test.go                     | 17 ++++++
+ internal/observability/logging.go                  | 15 ++++++
+ internal/observability/logging_test.go             | 13 +++++
+ 20 files changed, 467 insertions(+)
+
+## Diff
+diff --git a/.env.example b/.env.example
+new file mode 100644
+index 0000000..d0cc5e7
+--- /dev/null
++++ b/.env.example
+@@ -0,0 +1,6 @@
++MYSQL_DATABASE=goim
++MYSQL_USER=goim
++MYSQL_PASSWORD=goim
++MYSQL_ROOT_PASSWORD=goim-root
++REDIS_PORT=6379
++KAFKA_PORT=9092
+diff --git a/.superpowers/sdd/task-1-report.md b/.superpowers/sdd/task-1-report.md
+new file mode 100644
+index 0000000..a1147e9
+--- /dev/null
++++ b/.superpowers/sdd/task-1-report.md
+@@ -0,0 +1,62 @@
++# Task 1 Report: Runnable Project Baseline
++
++## Files changed
++
++- `go.mod`, `go.sum`: module `goim` and YAML dependency.
++- `internal/config/config.go`: YAML loader with required `gateway.grpc_addr` and `http_addr` validation.
++- `internal/config/config_test.go`, `internal/config/testdata/missing-gateway-address.yaml`: regression test for the mandated missing Gateway address failure.
++- `internal/observability/logging.go`, `internal/observability/logging_test.go`: configurable structured logger and level test.
++- `cmd/api/main.go`, `cmd/gateway/main.go`, `cmd/message/main.go`, `cmd/push/main.go`, `cmd/outbox/main.go`: signal-aware HTTP health servers exposing `GET /healthz`.
++- `deploy/docker-compose.yml`, `Dockerfile`: MySQL, Redis, Kafka, and all five Go service containers.
++- `Makefile`, `.env.example`, `configs/config.example.yaml`, `.gitignore`: local developer baseline.
++
++## Tests and verification
++
++- RED: `go test ./internal/config -run TestLoadRejectsMissingRequiredAddress -v` failed as expected before module creation: `cannot find main module`.
++- GREEN: `go mod tidy; go test ./internal/config -v; go test ./internal/observability -v` passed.
++- Final: `gofmt`, `go test ./...`, and `go vet ./...` passed. Test output covered all five command packages and both internal packages with no failures.
++- Race suite: `go test -race ./...` could not run because the host has `CGO_ENABLED=0`; retrying with `CGO_ENABLED=1` failed because `gcc` is absent from PATH.
++- Compose validation/startup: unavailable because `docker` is not installed or on PATH (`docker: The term 'docker' is not recognized`).
++
++## Commit
++
++- `3523ba36331001b25ae86e48e7f394ee3d44111c` — `chore: bootstrap GoIM services`
++
++## Self-review
++
++- Confirmed the module name is `goim`, no ORM was introduced, and the baseline does not implement later-task behavior.
++- Confirmed every command installs a signal-aware root context and shuts its HTTP server down with a bounded context.
++- Confirmed only MySQL, Redis, and Kafka declare public Compose ports; all required service names are present.
++- Restored pre-existing `.gitignore` entries after initially replacing them.
++
++## Concerns
++
++- The environment prevents the required race-detector and Docker Compose verification. These should be run on a host with a C compiler and Docker installed before declaring the milestone fully verified.
++
++## Review fix: Go 1.26 and joined graceful shutdown
++
++### Files changed
++
++- `go.mod`: changed the module toolchain directive from Go 1.24 to Go 1.26.
++- `Dockerfile`: changed the build image from `golang:1.24` to `golang:1.26`.
++- `internal/health/server.go`, `internal/health/server_test.go`: added a context-driven server lifecycle helper and focused test. It starts `ListenAndServe`, responds to cancellation with a five-second-bounded `Shutdown`, then waits for the serving result before returning.
++- `cmd/api/main.go`, `cmd/gateway/main.go`, `cmd/message/main.go`, `cmd/push/main.go`, `cmd/outbox/main.go`: each command now calls the joined lifecycle helper; no command owns an unjoined shutdown goroutine.
++
++### Exact commands and output
++
++- RED: `go test ./internal/health -run TestServeWaitsForCancellationShutdown -v`
++  - Output: `undefined: Serve`; `FAIL goim/internal/health [build failed]`.
++- Focused GREEN: `gofmt -w internal/health; go test ./internal/health -run TestServeWaitsForCancellationShutdown -v`
++  - Output: `PASS`; `ok goim/internal/health`.
++- Final: `go version; go test ./...; go vet ./...; git diff --check; git status --short`
++  - Output: `go version go1.26.0 windows/amd64`; every command package reported `[no test files]`; `internal/config`, `internal/health`, and `internal/observability` all reported `ok`; `go vet` and `git diff --check` produced no diagnostics.
++
++### Commit
++
++- `523b5fc15430fe67a642e3fae8f79f61c4b57cc3` — `fix: join service shutdown`
++
++### Self-review
++
++- The Go source and Docker build image are aligned to the plan-required 1.26 version.
++- Each command retains its signal-aware root Context, stops accepting work through `http.Server.Shutdown`, bounds shutdown to five seconds, and waits for `ListenAndServe` to return before exiting.
++- The helper's lifecycle behavior was validated test-first. No Task 2 files or contracts were changed.
+diff --git a/Dockerfile b/Dockerfile
+new file mode 100644
+index 0000000..bc4c1d4
+--- /dev/null
++++ b/Dockerfile
+@@ -0,0 +1,6 @@
++FROM golang:1.26
++
++WORKDIR /app
++COPY go.mod go.sum ./
++RUN go mod download
++COPY . .
+diff --git a/Makefile b/Makefile
+new file mode 100644
+index 0000000..ed335ac
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,16 @@
++.PHONY: test test-race vet fmt compose-up
++
++test:
++	go test ./...
++
++test-race:
++	go test -race ./...
++
++vet:
++	go vet ./...
++
++fmt:
++	go fmt ./...
++
++compose-up:
++	docker compose -f deploy/docker-compose.yml up --build
+diff --git a/cmd/api/main.go b/cmd/api/main.go
+new file mode 100644
+index 0000000..501cac9
+--- /dev/null
++++ b/cmd/api/main.go
+@@ -0,0 +1,38 @@
++package main
++
++import (
++	"context"
++	"flag"
++	"log"
++	"net/http"
++	"os"
++	"os/signal"
++	"syscall"
++
++	"goim/internal/config"
++	"goim/internal/health"
++)
++
++func main() { run("api") }
++
++func run(service string) {
++	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
++	flag.Parse()
++	c, err := config.Load(*configPath)
++	if err != nil {
++		log.Fatalf("load config: %v", err)
++	}
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/healthz" {
++			http.NotFound(w, r)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++	})}
++	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
++	if err := health.Serve(ctx, server); err != nil {
++		log.Fatal(err)
++	}
++}
+diff --git a/cmd/gateway/main.go b/cmd/gateway/main.go
+new file mode 100644
+index 0000000..3a7b4e1
+--- /dev/null
++++ b/cmd/gateway/main.go
+@@ -0,0 +1,38 @@
++package main
++
++import (
++	"context"
++	"flag"
++	"log"
++	"net/http"
++	"os"
++	"os/signal"
++	"syscall"
++
++	"goim/internal/config"
++	"goim/internal/health"
++)
++
++func main() { run("gateway") }
++
++func run(service string) {
++	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
++	flag.Parse()
++	c, err := config.Load(*configPath)
++	if err != nil {
++		log.Fatalf("load config: %v", err)
++	}
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/healthz" {
++			http.NotFound(w, r)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++	})}
++	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
++	if err := health.Serve(ctx, server); err != nil {
++		log.Fatal(err)
++	}
++}
+diff --git a/cmd/message/main.go b/cmd/message/main.go
+new file mode 100644
+index 0000000..cacab46
+--- /dev/null
++++ b/cmd/message/main.go
+@@ -0,0 +1,38 @@
++package main
++
++import (
++	"context"
++	"flag"
++	"log"
++	"net/http"
++	"os"
++	"os/signal"
++	"syscall"
++
++	"goim/internal/config"
++	"goim/internal/health"
++)
++
++func main() { run("message") }
++
++func run(service string) {
++	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
++	flag.Parse()
++	c, err := config.Load(*configPath)
++	if err != nil {
++		log.Fatalf("load config: %v", err)
++	}
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/healthz" {
++			http.NotFound(w, r)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++	})}
++	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
++	if err := health.Serve(ctx, server); err != nil {
++		log.Fatal(err)
++	}
++}
+diff --git a/cmd/outbox/main.go b/cmd/outbox/main.go
+new file mode 100644
+index 0000000..0e37cdc
+--- /dev/null
++++ b/cmd/outbox/main.go
+@@ -0,0 +1,38 @@
++package main
++
++import (
++	"context"
++	"flag"
++	"log"
++	"net/http"
++	"os"
++	"os/signal"
++	"syscall"
++
++	"goim/internal/config"
++	"goim/internal/health"
++)
++
++func main() { run("outbox") }
++
++func run(service string) {
++	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
++	flag.Parse()
++	c, err := config.Load(*configPath)
++	if err != nil {
++		log.Fatalf("load config: %v", err)
++	}
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/healthz" {
++			http.NotFound(w, r)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++	})}
++	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
++	if err := health.Serve(ctx, server); err != nil {
++		log.Fatal(err)
++	}
++}
+diff --git a/cmd/push/main.go b/cmd/push/main.go
+new file mode 100644
+index 0000000..a95a69e
+--- /dev/null
++++ b/cmd/push/main.go
+@@ -0,0 +1,38 @@
++package main
++
++import (
++	"context"
++	"flag"
++	"log"
++	"net/http"
++	"os"
++	"os/signal"
++	"syscall"
++
++	"goim/internal/config"
++	"goim/internal/health"
++)
++
++func main() { run("push") }
++
++func run(service string) {
++	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
++	flag.Parse()
++	c, err := config.Load(*configPath)
++	if err != nil {
++		log.Fatalf("load config: %v", err)
++	}
++	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
++	defer stop()
++	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.URL.Path != "/healthz" {
++			http.NotFound(w, r)
++			return
++		}
++		w.WriteHeader(http.StatusOK)
++	})}
++	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
++	if err := health.Serve(ctx, server); err != nil {
++		log.Fatal(err)
++	}
++}
+diff --git a/configs/config.example.yaml b/configs/config.example.yaml
+new file mode 100644
+index 0000000..2db54f9
+--- /dev/null
++++ b/configs/config.example.yaml
+@@ -0,0 +1,3 @@
++http_addr: ":8080"
++gateway:
++  grpc_addr: ":9090"
+diff --git a/deploy/docker-compose.yml b/deploy/docker-compose.yml
+new file mode 100644
+index 0000000..73e7537
+--- /dev/null
++++ b/deploy/docker-compose.yml
+@@ -0,0 +1,43 @@
++services:
++  mysql:
++    image: mysql:8.4
++    environment:
++      MYSQL_DATABASE: ${MYSQL_DATABASE:-goim}
++      MYSQL_USER: ${MYSQL_USER:-goim}
++      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-goim}
++      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-goim-root}
++    ports:
++      - "3306:3306"
++  redis:
++    image: redis:7.4-alpine
++    ports:
++      - "6379:6379"
++  kafka:
++    image: apache/kafka:3.9.0
++    ports:
++      - "9092:9092"
++  api:
++    build: ..
++    command: ["go", "run", "./cmd/api", "-config", "/app/config.yaml"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    depends_on: [mysql, redis, kafka]
++  gateway:
++    build: ..
++    command: ["go", "run", "./cmd/gateway", "-config", "/app/config.yaml"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    depends_on: [mysql, redis, kafka]
++  message:
++    build: ..
++    command: ["go", "run", "./cmd/message", "-config", "/app/config.yaml"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    depends_on: [mysql, redis, kafka]
++  push:
++    build: ..
++    command: ["go", "run", "./cmd/push", "-config", "/app/config.yaml"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    depends_on: [mysql, redis, kafka]
++  outbox:
++    build: ..
++    command: ["go", "run", "./cmd/outbox", "-config", "/app/config.yaml"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    depends_on: [mysql, redis, kafka]
+diff --git a/go.mod b/go.mod
+new file mode 100644
+index 0000000..a75b556
+--- /dev/null
++++ b/go.mod
+@@ -0,0 +1,5 @@
++module goim
++
++go 1.26
++
++require gopkg.in/yaml.v3 v3.0.1
+diff --git a/go.sum b/go.sum
+new file mode 100644
+index 0000000..a62c313
+--- /dev/null
++++ b/go.sum
+@@ -0,0 +1,4 @@
++gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
++gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
++gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
++gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
+diff --git a/internal/config/config.go b/internal/config/config.go
+new file mode 100644
+index 0000000..f836a2e
+--- /dev/null
++++ b/internal/config/config.go
+@@ -0,0 +1,37 @@
++package config
++
++import (
++	"fmt"
++	"os"
++	"strings"
++
++	"gopkg.in/yaml.v3"
++)
++
++// Config contains the shared service configuration.
++type Config struct {
++	HTTPAddr string `yaml:"http_addr"`
++	Gateway  struct {
++		GRPCAddr string `yaml:"grpc_addr"`
++	} `yaml:"gateway"`
++}
++
++// Load reads and validates configuration from path.
++func Load(path string) (Config, error) {
++	data, err := os.ReadFile(path)
++	if err != nil {
++		return Config{}, fmt.Errorf("read config: %w", err)
++	}
++
++	var c Config
++	if err := yaml.Unmarshal(data, &c); err != nil {
++		return Config{}, fmt.Errorf("parse config: %w", err)
++	}
++	if strings.TrimSpace(c.Gateway.GRPCAddr) == "" {
++		return Config{}, fmt.Errorf("gateway.grpc_addr is required")
++	}
++	if strings.TrimSpace(c.HTTPAddr) == "" {
++		return Config{}, fmt.Errorf("http_addr is required")
++	}
++	return c, nil
++}
+diff --git a/internal/config/config_test.go b/internal/config/config_test.go
+new file mode 100644
+index 0000000..f052713
+--- /dev/null
++++ b/internal/config/config_test.go
+@@ -0,0 +1,13 @@
++package config
++
++import (
++	"strings"
++	"testing"
++)
++
++func TestLoadRejectsMissingRequiredAddress(t *testing.T) {
++	_, err := Load("testdata/missing-gateway-address.yaml")
++	if err == nil || !strings.Contains(err.Error(), "gateway.grpc_addr") {
++		t.Fatalf("Load() error = %v, want gateway.grpc_addr validation error", err)
++	}
++}
+diff --git a/internal/config/testdata/missing-gateway-address.yaml b/internal/config/testdata/missing-gateway-address.yaml
+new file mode 100644
+index 0000000..6fdd3d7
+--- /dev/null
++++ b/internal/config/testdata/missing-gateway-address.yaml
+@@ -0,0 +1,2 @@
++http_addr: ":8080"
++gateway: {}
+diff --git a/internal/health/server.go b/internal/health/server.go
+new file mode 100644
+index 0000000..db1a8cc
+--- /dev/null
++++ b/internal/health/server.go
+@@ -0,0 +1,35 @@
++package health
++
++import (
++	"context"
++	"errors"
++	"net/http"
++	"time"
++)
++
++// Serve runs server until ctx is cancelled and waits for graceful shutdown.
++func Serve(ctx context.Context, server *http.Server) error {
++	serveErrs := make(chan error, 1)
++	go func() {
++		serveErrs <- server.ListenAndServe()
++	}()
++
++	select {
++	case err := <-serveErrs:
++		if errors.Is(err, http.ErrServerClosed) {
++			return nil
++		}
++		return err
++	case <-ctx.Done():
++		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
++		defer cancel()
++		if err := server.Shutdown(shutdownCtx); err != nil {
++			return err
++		}
++		err := <-serveErrs
++		if errors.Is(err, http.ErrServerClosed) {
++			return nil
++		}
++		return err
++	}
++}
+diff --git a/internal/health/server_test.go b/internal/health/server_test.go
+new file mode 100644
+index 0000000..6ad905e
+--- /dev/null
++++ b/internal/health/server_test.go
+@@ -0,0 +1,17 @@
++package health
++
++import (
++	"context"
++	"net/http"
++	"testing"
++)
++
++func TestServeWaitsForCancellationShutdown(t *testing.T) {
++	ctx, cancel := context.WithCancel(context.Background())
++	cancel()
++
++	err := Serve(ctx, &http.Server{Addr: "127.0.0.1:0"})
++	if err != nil {
++		t.Fatalf("Serve() error = %v, want nil", err)
++	}
++}
+diff --git a/internal/observability/logging.go b/internal/observability/logging.go
+new file mode 100644
+index 0000000..95443f0
+--- /dev/null
++++ b/internal/observability/logging.go
+@@ -0,0 +1,15 @@
++package observability
++
++import (
++	"log/slog"
++	"os"
++)
++
++// NewLogger returns the JSON logger configured at level.
++func NewLogger(level string) *slog.Logger {
++	var configured slog.Level
++	if err := configured.UnmarshalText([]byte(level)); err != nil {
++		configured = slog.LevelInfo
++	}
++	return slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: configured}))
++}
+diff --git a/internal/observability/logging_test.go b/internal/observability/logging_test.go
+new file mode 100644
+index 0000000..e9dd493
+--- /dev/null
++++ b/internal/observability/logging_test.go
+@@ -0,0 +1,13 @@
++package observability
++
++import (
++	"log/slog"
++	"testing"
++)
++
++func TestNewLoggerUsesConfiguredLevel(t *testing.T) {
++	logger := NewLogger("debug")
++	if !logger.Enabled(nil, slog.LevelDebug) {
++		t.Fatal("NewLogger(debug) does not enable debug logging")
++	}
++}

@@ -314,3 +314,11 @@ func (r *memoryRepository) ReadState(_ context.Context, conversationID uint64) (
 }
 
 var _ Repository = (*memoryRepository)(nil)
+
+func (r *memoryRepository) MemberHistoryBoundary(context.Context, uint64, uint64) (uint64, error) {
+	return 0, nil
+}
+
+func (r *memoryRepository) ListUserConversations(context.Context, uint64) ([]Summary, error) {
+	return nil, nil
+}

@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 )
 
@@ -34,6 +35,20 @@ type Service struct {
 
 func NewService(users UserStore, tokens *TokenManager) *Service {
 	return newService(users, tokens, bcryptPasswordComparer{})
+}
+
+// AttemptIdentity resolves aliases using the same database comparison as login.
+// Using the durable ID prevents case/accent-insensitive SQL collation from
+// allowing one account to receive separate brute-force budgets.
+func (s *Service) AttemptIdentity(ctx context.Context, email string) (string, error) {
+	user, err := s.users.FindByEmail(ctx, strings.TrimSpace(email))
+	if errors.Is(err, ErrUserNotFound) {
+		return "email:" + strings.ToLower(strings.TrimSpace(email)), nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return "user:" + strconv.FormatUint(user.ID, 10), nil
 }
 
 func newService(users UserStore, tokens *TokenManager, passwords passwordComparer) *Service {

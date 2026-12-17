@@ -1,0 +1,1104 @@
+c265937 feat: add metrics limits and graceful shutdown
+diff --git a/cmd/api/main.go b/cmd/api/main.go
+index 2ba7ad1..076a3bd 100644
+--- a/cmd/api/main.go
++++ b/cmd/api/main.go
+@@ -4,35 +4,30 @@ import (
+ 	"context"
+ 	"flag"
+ 	"log"
+ 	"net/http"
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
+ 
+ 	"goim/internal/config"
+ 	"goim/internal/health"
++	"goim/internal/observability"
+ )
+ 
+ func main() { run("api") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+ 	c, err := config.Load(*configPath)
+ 	if err != nil {
+ 		log.Fatalf("load config: %v", err)
+ 	}
+ 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+ 	defer stop()
+-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if r.URL.Path != "/healthz" {
+-			http.NotFound(w, r)
+-			return
+-		}
+-		w.WriteHeader(http.StatusOK)
+-	})}
++	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), observability.NewMetrics(), observability.NewHealth())}
+ 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+ 	if err := health.Run(ctx, server); err != nil {
+ 		log.Fatal(err)
+ 	}
+ }
+diff --git a/cmd/gateway/main.go b/cmd/gateway/main.go
+index 202e7d3..9da23f7 100644
+--- a/cmd/gateway/main.go
++++ b/cmd/gateway/main.go
+@@ -1,33 +1,36 @@
+ package main
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"flag"
+ 	"log"
+ 	"net"
+ 	"net/http"
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
+ 	"time"
+ 
+ 	"github.com/redis/go-redis/v9"
+ 	"google.golang.org/grpc"
+ 
+ 	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/auth"
+ 	"goim/internal/config"
+ 	"goim/internal/gateway"
+ 	"goim/internal/health"
+ 	"goim/internal/message"
++	"goim/internal/observability"
+ 	"goim/internal/presence"
++	"goim/internal/ratelimit"
+ )
+ 
+ func main() { run("gateway") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+ 	c, err := config.Load(*configPath)
+ 	if err != nil {
+ 		log.Fatalf("load config: %v", err)
+@@ -42,40 +45,37 @@ func run(service string) {
+ 	redisAddress := os.Getenv("GOIM_REDIS_ADDR")
+ 	if redisAddress == "" {
+ 		redisAddress = "127.0.0.1:6379"
+ 	}
+ 	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
+ 	defer redisClient.Close()
+ 	jwtSecret := os.Getenv("GOIM_JWT_SECRET")
+ 	if jwtSecret == "" {
+ 		log.Fatal("GOIM_JWT_SECRET is required")
+ 	}
++	metrics := observability.NewMetrics()
+ 	manager := gateway.NewManager()
+ 	wsHandler := gateway.NewHandler(manager, auth.NewTokenManager(jwtSecret, 24*time.Hour), gateway.HandlerOptions{
+ 		MessageClient: messageClient,
+ 		Presence:      presence.NewRepository(presence.NewRedisStore(redisClient)),
+ 		GatewayID:     c.Gateway.AdvertiseAddr,
++		Metrics:       metrics,
++		Limiter:       ratelimit.NewRedis(redisClient, 100, time.Minute),
+ 	})
+ 	listener, err := net.Listen("tcp", c.Gateway.GRPCAddr)
+ 	if err != nil {
+ 		log.Fatalf("listen Gateway gRPC: %v", err)
+ 	}
+ 	grpcServer := grpc.NewServer()
+ 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
+-	go func() {
+-		if err := grpcServer.Serve(listener); err != nil {
+-			log.Printf("Gateway gRPC: %v", err)
+-		}
+-	}()
+-	defer grpcServer.GracefulStop()
+-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if r.URL.Path == "/healthz" {
+-			w.WriteHeader(http.StatusOK)
+-			return
+-		}
+-		wsHandler.ServeHTTP(w, r)
+-	})}
++	grpcErrors := make(chan error, 1)
++	go func() { grpcErrors <- grpcServer.Serve(listener) }()
++	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(wsHandler, metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }))}
+ 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+-	if err := health.Run(ctx, server); err != nil {
++	if err := health.RunWith(ctx, server, manager.CloseAll); err != nil {
+ 		log.Fatal(err)
+ 	}
++	grpcServer.GracefulStop()
++	if err := <-grpcErrors; err != nil && !errors.Is(err, grpc.ErrServerStopped) {
++		log.Printf("Gateway gRPC: %v", err)
++	}
+ }
+diff --git a/cmd/message/main.go b/cmd/message/main.go
+index d1a6982..f501bc2 100644
+--- a/cmd/message/main.go
++++ b/cmd/message/main.go
+@@ -9,20 +9,21 @@ import (
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
+ 
+ 	"google.golang.org/grpc"
+ 
+ 	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/config"
+ 	"goim/internal/health"
+ 	"goim/internal/message"
++	"goim/internal/observability"
+ 	"goim/internal/repository/mysql"
+ )
+ 
+ func main() { run("message") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+ 	c, err := config.Load(*configPath)
+ 	if err != nil {
+@@ -36,31 +37,26 @@ func run(service string) {
+ 	}
+ 	db, err := mysql.Open(dsn)
+ 	if err != nil {
+ 		log.Fatalf("open message database: %v", err)
+ 	}
+ 	defer db.Close()
+ 	listener, err := net.Listen("tcp", c.Message.GRPCAddr)
+ 	if err != nil {
+ 		log.Fatalf("listen Message gRPC: %v", err)
+ 	}
++	metrics := observability.NewMetrics()
+ 	grpcServer := grpc.NewServer()
+-	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db))))
++	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
+ 	grpcErrors := make(chan error, 1)
+ 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if r.URL.Path != "/healthz" {
+-			http.NotFound(w, r)
+-			return
+-		}
+-		w.WriteHeader(http.StatusOK)
+-	})}
++	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return db.PingContext(ctx) }))}
+ 	healthErrors := make(chan error, 1)
+ 	go func() { healthErrors <- health.Run(ctx, server) }()
+ 	log.Printf("%s Message gRPC listening on %s; health server listening on %s", service, c.Message.GRPCAddr, c.HTTPAddr)
+ 	select {
+ 	case err := <-grpcErrors:
+ 		log.Fatal(err)
+ 	case err := <-healthErrors:
+ 		log.Fatal(err)
+ 	case <-ctx.Done():
+ 		grpcServer.GracefulStop()
+diff --git a/cmd/outbox/main.go b/cmd/outbox/main.go
+index 45c449f..a8e789b 100644
+--- a/cmd/outbox/main.go
++++ b/cmd/outbox/main.go
+@@ -8,20 +8,21 @@ import (
+ 	"net/http"
+ 	"os"
+ 	"os/signal"
+ 	"strings"
+ 	"syscall"
+ 
+ 	"github.com/segmentio/kafka-go"
+ 
+ 	"goim/internal/config"
+ 	"goim/internal/health"
++	"goim/internal/observability"
+ 	"goim/internal/outbox"
+ 	"goim/internal/repository/mysql"
+ 	"goim/internal/worker"
+ )
+ 
+ func main() { run("outbox") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+@@ -39,30 +40,25 @@ func run(service string) {
+ 	if err != nil {
+ 		log.Fatalf("open outbox database: %v", err)
+ 	}
+ 	defer db.Close()
+ 	brokers := os.Getenv("GOIM_KAFKA_BROKERS")
+ 	if brokers == "" {
+ 		brokers = "127.0.0.1:9092"
+ 	}
+ 	writer := &kafka.Writer{Addr: kafka.TCP(strings.Split(brokers, ",")...), RequiredAcks: kafka.RequireAll}
+ 	defer writer.Close()
+-	publisher := outbox.NewPublisher(outbox.NewRepository(db), outbox.NewKafkaProducer(writer), 100)
++	metrics := observability.NewMetrics()
++	publisher := outbox.NewPublisher(outbox.NewRepository(db), outbox.NewKafkaProducer(writer), 100, metrics)
+ 	workerErrors := make(chan error, 1)
+ 	go func() { workerErrors <- publisher.Run(ctx) }()
+-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if r.URL.Path != "/healthz" {
+-			http.NotFound(w, r)
+-			return
+-		}
+-		w.WriteHeader(http.StatusOK)
+-	})}
++	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return db.PingContext(ctx) }))}
+ 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+ 	healthErrors := make(chan error, 1)
+ 	go func() { healthErrors <- health.Run(ctx, server) }()
+ 	select {
+ 	case err := <-healthErrors:
+ 		stop()
+ 		if workerErr := worker.Await(ctx, workerErrors); workerErr != nil {
+ 			log.Fatal("outbox worker: ", workerErr)
+ 		}
+ 		if err != nil {
+diff --git a/cmd/push/main.go b/cmd/push/main.go
+index da446ed..a2958d1 100644
+--- a/cmd/push/main.go
++++ b/cmd/push/main.go
+@@ -10,20 +10,21 @@ import (
+ 	"os/signal"
+ 	"strings"
+ 	"syscall"
+ 	"time"
+ 
+ 	"github.com/redis/go-redis/v9"
+ 	"github.com/segmentio/kafka-go"
+ 
+ 	"goim/internal/config"
+ 	"goim/internal/health"
++	"goim/internal/observability"
+ 	"goim/internal/presence"
+ 	"goim/internal/push"
+ 	"goim/internal/worker"
+ )
+ 
+ func main() { run("push") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+@@ -38,30 +39,25 @@ func run(service string) {
+ 		redisAddress = "127.0.0.1:6379"
+ 	}
+ 	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
+ 	defer redisClient.Close()
+ 	brokers := os.Getenv("GOIM_KAFKA_BROKERS")
+ 	if brokers == "" {
+ 		brokers = "127.0.0.1:9092"
+ 	}
+ 	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(brokers, ","), Topic: "im.message.created", GroupID: "goim-push"})
+ 	defer reader.Close()
+-	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second))
++	metrics := observability.NewMetrics()
++	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second, metrics))
+ 	workerErrors := make(chan error, 1)
+ 	go func() { workerErrors <- consumer.Run(ctx) }()
+-	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if r.URL.Path != "/healthz" {
+-			http.NotFound(w, r)
+-			return
+-		}
+-		w.WriteHeader(http.StatusOK)
+-	})}
++	server := &http.Server{Addr: c.HTTPAddr, Handler: observability.Handler(http.NotFoundHandler(), metrics, observability.NewHealthWithProbes(func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }))}
+ 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+ 	healthErrors := make(chan error, 1)
+ 	go func() { healthErrors <- health.Run(ctx, server) }()
+ 	select {
+ 	case err := <-healthErrors:
+ 		stop()
+ 		if workerErr := worker.Await(ctx, workerErrors); workerErr != nil {
+ 			log.Fatal("push worker: ", workerErr)
+ 		}
+ 		if err != nil {
+diff --git a/internal/gateway/handler.go b/internal/gateway/handler.go
+index 8a75948..d67290c 100644
+--- a/internal/gateway/handler.go
++++ b/internal/gateway/handler.go
+@@ -7,20 +7,21 @@ import (
+ 	"net/http"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"time"
+ 
+ 	"github.com/gorilla/websocket"
+ 
+ 	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/auth"
++	"goim/internal/observability"
+ 	"goim/internal/presence"
+ 	transportws "goim/internal/transport/ws"
+ )
+ 
+ const (
+ 	defaultOutboundCapacity = 64
+ 	defaultContentLimit     = 64 * 1024
+ 	defaultIdleTimeout      = 60 * time.Second
+ 	defaultMessageTimeout   = 3 * time.Second
+ 	defaultPresenceTTL      = 30 * time.Second
+@@ -32,20 +33,24 @@ type HandlerOptions struct {
+ 	MaxContentBytes   int
+ 	IdleTimeout       time.Duration
+ 	HeartbeatInterval time.Duration
+ 	Clock             Clock
+ 	CheckOrigin       func(*http.Request) bool
+ 	MessageClient     imv1.MessageServiceClient
+ 	MessageTimeout    time.Duration
+ 	Presence          presence.Repository
+ 	GatewayID         string
+ 	PresenceTTL       time.Duration
++	Metrics           *observability.Metrics
++	Limiter           interface {
++		Allow(context.Context, uint64) (bool, error)
++	}
+ }
+ 
+ // NewHandler builds the authenticated WebSocket endpoint. It uses the same
+ // TokenVerifier and numeric principal convention as the HTTP API.
+ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOptions) http.Handler {
+ 	if manager == nil {
+ 		manager = NewManager()
+ 	}
+ 	if options.OutboundCapacity < 1 {
+ 		options.OutboundCapacity = defaultOutboundCapacity
+@@ -58,20 +63,24 @@ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOp
+ 	}
+ 	if options.Clock == nil {
+ 		options.Clock = realClock{}
+ 	}
+ 	if options.MessageTimeout <= 0 {
+ 		options.MessageTimeout = defaultMessageTimeout
+ 	}
+ 	if options.PresenceTTL <= 0 {
+ 		options.PresenceTTL = defaultPresenceTTL
+ 	}
++	if options.Metrics == nil {
++		options.Metrics = observability.NewMetrics()
++	}
++	manager.SetMetrics(options.Metrics)
+ 	return &handler{
+ 		manager:  manager,
+ 		verifier: verifier,
+ 		options:  options,
+ 		upgrader: websocket.Upgrader{CheckOrigin: options.CheckOrigin},
+ 	}
+ }
+ 
+ type handler struct {
+ 	manager  *Manager
+@@ -104,21 +113,22 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+ 		OnFrame: func(ctx context.Context, frame transportws.Frame) error {
+ 			return h.handleFrame(ctx, userID, connection, frame)
+ 		},
+ 		OnUnregistered: presenceLifecycle.Cleanup,
+ 	})
+ 	if err := h.manager.Register(userID, connection); err != nil {
+ 		_ = websocketConnection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "gateway registration failed"), time.Now().Add(time.Second))
+ 		_ = websocketConnection.Close()
+ 		return
+ 	}
+-	defer h.manager.UnregisterConnection(userID, connection)
++	h.options.Metrics.ConnectionOpened()
++	defer func() { h.options.Metrics.ConnectionClosed(); h.manager.UnregisterConnection(userID, connection) }()
+ 	ctx, cancel := context.WithCancel(request.Context())
+ 	defer cancel()
+ 	if h.options.Presence != nil {
+ 		if err := h.options.Presence.Set(ctx, userIDText, h.options.GatewayID, h.options.PresenceTTL); err != nil {
+ 			presenceLifecycle.Complete(false)
+ 			connection.Close(NormalCloseCode, "presence registration failed")
+ 			return
+ 		}
+ 		presenceLifecycle.Complete(true)
+ 	} else {
+@@ -172,33 +182,43 @@ func (l *presenceLifecycle) Cleanup(last bool) {
+ }
+ 
+ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Connection, frame transportws.Frame) error {
+ 	if frame.Type == transportws.TypePing {
+ 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypePong})
+ 	}
+ 	if frame.Type != transportws.TypeSend {
+ 		return nil
+ 	}
+ 	if h.options.MessageClient == nil {
++		h.options.Metrics.SendRejected()
+ 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
+ 	}
++	if h.options.Limiter != nil {
++		allowed, err := h.options.Limiter.Allow(ctx, userID)
++		if err != nil || !allowed {
++			h.options.Metrics.SendRejected()
++			return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: err != nil})
++		}
++	}
+ 	rpcCtx, cancel := context.WithTimeout(ctx, h.options.MessageTimeout)
+ 	defer cancel()
+ 	response, err := h.options.MessageClient.SendMessage(rpcCtx, &imv1.SendMessageRequest{
+ 		SenderId:        userID,
+ 		ClientMessageId: frame.ClientMessageID,
+ 		ConversationId:  frame.ConversationID,
+ 		Content:         frame.Content,
+ 	})
+ 	if err != nil {
++		h.options.Metrics.SendRejected()
+ 		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
+ 	}
++	h.options.Metrics.SendAccepted()
+ 	return connection.Enqueue(transportws.MessageFrame{
+ 		Type:            transportws.TypeACK,
+ 		ClientMessageID: frame.ClientMessageID,
+ 		MessageID:       response.GetMessageId(),
+ 		Sequence:        response.GetSequence(),
+ 	})
+ }
+ 
+ func (h *handler) userID(request *http.Request) (uint64, bool) {
+ 	if h.verifier == nil {
+diff --git a/internal/gateway/manager.go b/internal/gateway/manager.go
+index c58c528..1f809d7 100644
+--- a/internal/gateway/manager.go
++++ b/internal/gateway/manager.go
+@@ -1,17 +1,18 @@
+ package gateway
+ 
+ import (
+ 	"errors"
+ 	"sync"
+ 	"sync/atomic"
+ 
++	"goim/internal/observability"
+ 	"goim/internal/transport/ws"
+ )
+ 
+ const managerShardCount = 64
+ 
+ var (
+ 	ErrNotConnected      = errors.New("user is not connected")
+ 	ErrAlreadyConnected  = errors.New("connection is already registered")
+ 	ErrInvalidConnection = errors.New("invalid connection")
+ 
+@@ -22,23 +23,27 @@ type shard struct {
+ 	mu    sync.RWMutex
+ 	conns map[uint64]map[string]*Connection
+ 	gates map[uint64]*userGate
+ }
+ 
+ type userGate struct{ token chan struct{} }
+ 
+ // Manager stores live connections. Users are independently locked by one of 64
+ // shards, so a hot user cannot serialize delivery for every other connected user.
+ type Manager struct {
+-	shards [managerShardCount]shard
++	shards  [managerShardCount]shard
++	metrics *observability.Metrics
+ }
+ 
++// SetMetrics installs the metrics sink before the manager begins serving.
++func (m *Manager) SetMetrics(metrics *observability.Metrics) { m.metrics = metrics }
++
+ func NewManager() *Manager {
+ 	manager := &Manager{}
+ 	for index := range manager.shards {
+ 		manager.shards[index].conns = make(map[uint64]map[string]*Connection)
+ 		manager.shards[index].gates = make(map[uint64]*userGate)
+ 	}
+ 	return manager
+ }
+ 
+ func (m *Manager) Register(userID uint64, conn *Connection) error {
+@@ -94,29 +99,50 @@ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
+ 	if len(connections) == 0 {
+ 		return ErrNotConnected
+ 	}
+ 	delivered := false
+ 	for _, conn := range connections {
+ 		if err := conn.Enqueue(frame); err == nil {
+ 			delivered = true
+ 			continue
+ 		} else if errors.Is(err, ErrSlowConsumer) {
+ 			slowConsumerDisconnects.Add(1)
++			if m.metrics != nil {
++				m.metrics.SlowConsumerDisconnected()
++			}
+ 		}
+ 		m.unregisterIfSame(userID, conn)
+ 	}
+ 	if !delivered {
+ 		return ErrNotConnected
+ 	}
+ 	return nil
+ }
+ 
++// CloseAll terminates current WebSocket sessions so their normal lifecycle
++// unregisters presence before the Gateway process stops.
++func (m *Manager) CloseAll() {
++	for _, shard := range m.shards {
++		shard.mu.RLock()
++		connections := make([]*Connection, 0)
++		for _, userConnections := range shard.conns {
++			for _, connection := range userConnections {
++				connections = append(connections, connection)
++			}
++		}
++		shard.mu.RUnlock()
++		for _, connection := range connections {
++			connection.Close(NormalCloseCode, "gateway shutting down")
++		}
++	}
++}
++
+ // unregisterIfSame prevents a stale delivery snapshot from deleting a newer
+ // connection that was registered with the same connection ID.
+ func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
+ 	if userID == 0 || conn == nil || conn.ID() == "" {
+ 		return false
+ 	}
+ 	for {
+ 		gate := m.existingGateFor(userID)
+ 		if gate == nil {
+ 			return false
+diff --git a/internal/health/server.go b/internal/health/server.go
+index 116f42c..11e38dc 100644
+--- a/internal/health/server.go
++++ b/internal/health/server.go
+@@ -4,36 +4,50 @@ import (
+ 	"context"
+ 	"errors"
+ 	"net/http"
+ 	"time"
+ )
+ 
+ const gracefulShutdownTimeout = 5 * time.Second
+ 
+ // Run runs server until ctx is cancelled and waits for graceful shutdown.
+ func Run(ctx context.Context, server *http.Server) error {
+-	return run(ctx, server, gracefulShutdownTimeout)
++	return RunWith(ctx, server, nil)
++}
++
++// RunWith runs server and invokes stopping after cancellation, before waiting
++// for the HTTP server to drain. Callers use it to close long-lived upgraded
++// connections so Shutdown can join their handlers.
++func RunWith(ctx context.Context, server *http.Server, stopping func()) error {
++	return runWith(ctx, server, gracefulShutdownTimeout, stopping)
+ }
+ 
+ func run(ctx context.Context, server *http.Server, shutdownTimeout time.Duration) error {
++	return runWith(ctx, server, shutdownTimeout, nil)
++}
++
++func runWith(ctx context.Context, server *http.Server, shutdownTimeout time.Duration, stopping func()) error {
+ 	serveErrs := make(chan error, 1)
+ 	go func() {
+ 		serveErrs <- server.ListenAndServe()
+ 	}()
+ 
+ 	select {
+ 	case err := <-serveErrs:
+ 		if errors.Is(err, http.ErrServerClosed) {
+ 			return nil
+ 		}
+ 		return err
+ 	case <-ctx.Done():
++		if stopping != nil {
++			stopping()
++		}
+ 		shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+ 		defer cancel()
+ 		shutdownErr := server.Shutdown(shutdownCtx)
+ 		serveErr := <-serveErrs
+ 		if shutdownErr != nil {
+ 			return shutdownErr
+ 		}
+ 		if errors.Is(serveErr, http.ErrServerClosed) {
+ 			return nil
+ 		}
+diff --git a/internal/message/service.go b/internal/message/service.go
+index 92f1f49..64d61b4 100644
+--- a/internal/message/service.go
++++ b/internal/message/service.go
+@@ -1,25 +1,42 @@
+ package message
+ 
+ import (
+ 	"context"
++	"time"
++
++	"goim/internal/observability"
+ )
+ 
+ // Result is the durable identity and position of an accepted message.
+ type Result struct {
+ 	MessageID uint64
+ 	Sequence  uint64
+ 	Duplicate bool
+ }
+ 
+ // Store atomically authorizes, deduplicates, sequences, persists and enqueues a message.
+ type Store interface {
+ 	Send(ctx context.Context, senderID uint64, clientMessageID string, conversationID uint64, content string) (Result, error)
+ }
+ 
+-type Service struct{ store Store }
++type Service struct {
++	store   Store
++	metrics *observability.Metrics
++}
+ 
+-func NewService(store Store) *Service { return &Service{store: store} }
++func NewService(store Store, metrics ...*observability.Metrics) *Service {
++	var sink *observability.Metrics
++	if len(metrics) > 0 {
++		sink = metrics[0]
++	}
++	return &Service{store: store, metrics: sink}
++}
+ 
+ func (s *Service) Send(ctx context.Context, senderID uint64, clientMessageID string, conversationID uint64, content string) (Result, error) {
+-	return s.store.Send(ctx, senderID, clientMessageID, conversationID, content)
++	started := time.Now()
++	result, err := s.store.Send(ctx, senderID, clientMessageID, conversationID, content)
++	if s.metrics != nil {
++		s.metrics.TransactionDuration(time.Since(started).Seconds())
++	}
++	return result, err
+ }
+diff --git a/internal/observability/health.go b/internal/observability/health.go
+new file mode 100644
+index 0000000..ada0e50
+--- /dev/null
++++ b/internal/observability/health.go
+@@ -0,0 +1,54 @@
++package observability
++
++import (
++	"context"
++	"net/http"
++)
++
++// Probe checks a required dependency. A non-nil error makes health unavailable.
++type Probe func(context.Context) error
++
++// Health serves readiness based on all required dependency probes.
++type Health struct{ probes []Probe }
++
++func NewHealth(probes ...func(*http.Request) error) *Health {
++	converted := make([]Probe, 0, len(probes))
++	for _, probe := range probes {
++		p := probe
++		converted = append(converted, func(ctx context.Context) error { return p((&http.Request{}).WithContext(ctx)) })
++	}
++	return &Health{probes: converted}
++}
++
++func NewHealthWithProbes(probes ...Probe) *Health { return &Health{probes: probes} }
++
++func (h *Health) ServeHTTP(w http.ResponseWriter, r *http.Request) {
++	for _, probe := range h.probes {
++		if err := probe(r.Context()); err != nil {
++			http.Error(w, "dependency unavailable", http.StatusServiceUnavailable)
++			return
++		}
++	}
++	w.WriteHeader(http.StatusOK)
++}
++
++// Handler exposes standard operational endpoints while forwarding all other
++// requests to application.
++func Handler(application http.Handler, metrics *Metrics, health *Health) http.Handler {
++	if metrics == nil {
++		metrics = NewMetrics()
++	}
++	if health == nil {
++		health = NewHealth()
++	}
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		switch r.URL.Path {
++		case "/metrics":
++			metrics.ServeHTTP(w, r)
++		case "/healthz":
++			health.ServeHTTP(w, r)
++		default:
++			application.ServeHTTP(w, r)
++		}
++	})
++}
+diff --git a/internal/observability/metrics.go b/internal/observability/metrics.go
+new file mode 100644
+index 0000000..1a82ef5
+--- /dev/null
++++ b/internal/observability/metrics.go
+@@ -0,0 +1,67 @@
++package observability
++
++import (
++	"fmt"
++	"net/http"
++	"runtime"
++	"strings"
++	"sync/atomic"
++)
++
++// Metrics is a small, dependency-free Prometheus text exposition registry. It
++// deliberately owns its counters, allowing every service to expose the same
++// metric names without registering process-global collectors repeatedly.
++type Metrics struct {
++	activeConnections atomic.Int64
++	connectionsOpened atomic.Uint64
++	connectionsClosed atomic.Uint64
++	sendsAccepted     atomic.Uint64
++	sendsRejected     atomic.Uint64
++	transactions      atomic.Uint64
++	transactionNanos  atomic.Uint64
++	outboxBacklog     atomic.Int64
++	pushSuccess       atomic.Uint64
++	pushFailure       atomic.Uint64
++	slowDisconnects   atomic.Uint64
++}
++
++func NewMetrics() *Metrics { return &Metrics{} }
++
++func (m *Metrics) ConnectionOpened() { m.activeConnections.Add(1); m.connectionsOpened.Add(1) }
++func (m *Metrics) ConnectionClosed() { m.activeConnections.Add(-1); m.connectionsClosed.Add(1) }
++func (m *Metrics) SendAccepted()     { m.sendsAccepted.Add(1) }
++func (m *Metrics) SendRejected()     { m.sendsRejected.Add(1) }
++func (m *Metrics) TransactionDuration(seconds float64) {
++	if seconds > 0 {
++		m.transactionNanos.Add(uint64(seconds * 1e9))
++	}
++	m.transactions.Add(1)
++}
++func (m *Metrics) OutboxBacklog(count int)   { m.outboxBacklog.Store(int64(count)) }
++func (m *Metrics) PushDelivered()            { m.pushSuccess.Add(1) }
++func (m *Metrics) PushFailed()               { m.pushFailure.Add(1) }
++func (m *Metrics) SlowConsumerDisconnected() { m.slowDisconnects.Add(1) }
++
++// ServeHTTP exports the Prometheus text format without a global registry.
++func (m *Metrics) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
++	var mem runtime.MemStats
++	runtime.ReadMemStats(&mem)
++	seconds := float64(m.transactionNanos.Load()) / 1e9
++	lines := []string{
++		fmt.Sprintf("gateway_connections_active %d", m.activeConnections.Load()),
++		fmt.Sprintf("gateway_connections_opened_total %d", m.connectionsOpened.Load()),
++		fmt.Sprintf("gateway_connections_closed_total %d", m.connectionsClosed.Load()),
++		fmt.Sprintf("gateway_send_accepted_total %d", m.sendsAccepted.Load()),
++		fmt.Sprintf("gateway_send_rejected_total %d", m.sendsRejected.Load()),
++		fmt.Sprintf("message_transaction_duration_seconds_count %d", m.transactions.Load()),
++		fmt.Sprintf("message_transaction_duration_seconds_sum %g", seconds),
++		fmt.Sprintf("outbox_backlog %d", m.outboxBacklog.Load()),
++		fmt.Sprintf("push_delivery_success_total %d", m.pushSuccess.Load()),
++		fmt.Sprintf("push_delivery_failure_total %d", m.pushFailure.Load()),
++		fmt.Sprintf("gateway_slow_consumer_disconnects_total %d", m.slowDisconnects.Load()),
++		fmt.Sprintf("go_goroutines %d", runtime.NumGoroutine()),
++		fmt.Sprintf("go_memstats_heap_alloc_bytes %d", mem.HeapAlloc),
++	}
++	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
++	_, _ = w.Write([]byte(strings.Join(lines, "\n") + "\n"))
++}
+diff --git a/internal/observability/metrics_test.go b/internal/observability/metrics_test.go
+new file mode 100644
+index 0000000..82bb249
+--- /dev/null
++++ b/internal/observability/metrics_test.go
+@@ -0,0 +1,45 @@
++package observability
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestMetricsRecordsCriticalTransitions(t *testing.T) {
++	metrics := NewMetrics()
++	metrics.ConnectionOpened()
++	metrics.SendAccepted()
++	metrics.SendRejected()
++	metrics.TransactionDuration(0.025)
++	metrics.OutboxBacklog(4)
++	metrics.PushDelivered()
++	metrics.PushFailed()
++	metrics.SlowConsumerDisconnected()
++	metrics.ConnectionClosed()
++
++	recorder := httptest.NewRecorder()
++	metrics.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/metrics", nil))
++	if recorder.Code != http.StatusOK {
++		t.Fatalf("metrics status = %d, want %d", recorder.Code, http.StatusOK)
++	}
++	for _, name := range []string{"gateway_connections_active 0", "gateway_connections_opened_total 1", "gateway_connections_closed_total 1", "gateway_send_accepted_total 1", "gateway_send_rejected_total 1", "message_transaction_duration_seconds_count 1", "outbox_backlog 4", "push_delivery_success_total 1", "push_delivery_failure_total 1", "gateway_slow_consumer_disconnects_total 1", "go_goroutines", "go_memstats_heap_alloc_bytes"} {
++		if !strings.Contains(recorder.Body.String(), name) {
++			t.Errorf("metrics response missing %q:\n%s", name, recorder.Body.String())
++		}
++	}
++}
++
++func TestHealthReturnsServiceUnavailableWhenProbeFails(t *testing.T) {
++	health := NewHealth(func(r *http.Request) error { return assertErr{} })
++	recorder := httptest.NewRecorder()
++	health.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
++	if recorder.Code != http.StatusServiceUnavailable {
++		t.Fatalf("health status = %d, want %d", recorder.Code, http.StatusServiceUnavailable)
++	}
++}
++
++type assertErr struct{}
++
++func (assertErr) Error() string { return "unavailable" }
+diff --git a/internal/outbox/publisher.go b/internal/outbox/publisher.go
+index 2c64cd9..4207c6b 100644
+--- a/internal/outbox/publisher.go
++++ b/internal/outbox/publisher.go
+@@ -1,16 +1,17 @@
+ package outbox
+ 
+ import (
+ 	"context"
+ 	"fmt"
+ 	"github.com/segmentio/kafka-go"
++	"goim/internal/observability"
+ 	"time"
+ )
+ 
+ type Record struct {
+ 	Topic, Key string
+ 	Value      []byte
+ }
+ type Producer interface {
+ 	Publish(context.Context, Record) error
+ }
+@@ -20,34 +21,42 @@ func NewKafkaProducer(writer *kafka.Writer) *KafkaProducer { return &KafkaProduc
+ func (p *KafkaProducer) Publish(ctx context.Context, record Record) error {
+ 	return p.writer.WriteMessages(ctx, kafka.Message{Topic: record.Topic, Key: []byte(record.Key), Value: record.Value})
+ }
+ 
+ // Publisher sends committed outbox records with at-least-once semantics.
+ type Publisher struct {
+ 	store        Store
+ 	producer     Producer
+ 	batchSize    int
+ 	pollInterval time.Duration
++	metrics      *observability.Metrics
+ }
+ 
+-func NewPublisher(store Store, producer Producer, batchSize int) *Publisher {
++func NewPublisher(store Store, producer Producer, batchSize int, metrics ...*observability.Metrics) *Publisher {
+ 	if batchSize < 1 {
+ 		batchSize = 100
+ 	}
+-	return &Publisher{store: store, producer: producer, batchSize: batchSize, pollInterval: 200 * time.Millisecond}
++	var sink *observability.Metrics
++	if len(metrics) > 0 {
++		sink = metrics[0]
++	}
++	return &Publisher{store: store, producer: producer, batchSize: batchSize, pollInterval: 200 * time.Millisecond, metrics: sink}
+ }
+ 
+ func (p *Publisher) PublishOnce(ctx context.Context) error {
+ 	batch, err := p.store.Claim(ctx, p.batchSize)
+ 	if err != nil {
+ 		return err
+ 	}
++	if p.metrics != nil {
++		p.metrics.OutboxBacklog(len(batch.Events()))
++	}
+ 	defer batch.Rollback()
+ 	for _, event := range batch.Events() {
+ 		if err := p.producer.Publish(ctx, Record{Topic: event.Topic, Key: event.Key, Value: event.Payload}); err != nil {
+ 			if commitErr := batch.Commit(); commitErr != nil {
+ 				return fmt.Errorf("commit published outbox events: %w", commitErr)
+ 			}
+ 			return fmt.Errorf("publish outbox event %d: %w", event.ID, err)
+ 		}
+ 		if err := batch.MarkPublished(ctx, event.ID); err != nil {
+ 			return err
+diff --git a/internal/push/service.go b/internal/push/service.go
+index 7a2e9c4..f3d4e05 100644
+--- a/internal/push/service.go
++++ b/internal/push/service.go
+@@ -1,20 +1,21 @@
+ // Package push routes persisted message-created events to online recipients.
+ package push
+ 
+ import (
+ 	"context"
+ 	"fmt"
+ 	"strconv"
+ 	"time"
+ 
+ 	imv1 "goim/api/proto/im/v1"
++	"goim/internal/observability"
+ 	"google.golang.org/grpc"
+ 	"google.golang.org/grpc/credentials/insecure"
+ )
+ 
+ type MessageCreated struct {
+ 	MessageID      uint64   `json:"message_id"`
+ 	ConversationID uint64   `json:"conversation_id"`
+ 	Sequence       uint64   `json:"sequence"`
+ 	SenderID       uint64   `json:"sender_id"`
+ 	Content        string   `json:"content"`
+@@ -35,42 +36,53 @@ func (GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request
+ 	}
+ 	defer connection.Close()
+ 	_, err = imv1.NewGatewayDeliveryClient(connection).DeliverMessage(ctx, request)
+ 	return err
+ }
+ 
+ type Service struct {
+ 	routes  Routes
+ 	dialer  Dialer
+ 	timeout time.Duration
++	metrics *observability.Metrics
+ }
+ 
+-func NewService(routes Routes, dialer Dialer, timeout time.Duration) *Service {
++func NewService(routes Routes, dialer Dialer, timeout time.Duration, metrics ...*observability.Metrics) *Service {
+ 	if timeout <= 0 {
+ 		timeout = 3 * time.Second
+ 	}
+-	return &Service{routes: routes, dialer: dialer, timeout: timeout}
++	var sink *observability.Metrics
++	if len(metrics) > 0 {
++		sink = metrics[0]
++	}
++	return &Service{routes: routes, dialer: dialer, timeout: timeout, metrics: sink}
+ }
+ 
+ // Handle intentionally does not suppress duplicate message IDs: publisher and
+ // Kafka retries are at-least-once, and clients deduplicate by message_id.
+ func (s *Service) Handle(ctx context.Context, event MessageCreated) error {
+ 	for _, recipientID := range event.RecipientIDs {
+ 		if recipientID == 0 || recipientID == event.SenderID {
+ 			continue
+ 		}
+ 		address, online, err := s.routes.Get(ctx, strconv.FormatUint(recipientID, 10))
+ 		if err != nil {
+ 			return fmt.Errorf("find route for recipient %d: %w", recipientID, err)
+ 		}
+ 		if !online {
+ 			continue
+ 		}
+ 		deliveryCtx, cancel := context.WithTimeout(ctx, s.timeout)
+ 		err = s.dialer.Deliver(deliveryCtx, address, recipientID, &imv1.DeliverMessageRequest{MessageId: event.MessageID, ConversationId: event.ConversationID, Sequence: event.Sequence, SenderId: event.SenderID, RecipientId: recipientID, Content: event.Content})
+ 		cancel()
+ 		if err != nil {
++			if s.metrics != nil {
++				s.metrics.PushFailed()
++			}
+ 			return fmt.Errorf("deliver message %d to recipient %d: %w", event.MessageID, recipientID, err)
+ 		}
++		if s.metrics != nil {
++			s.metrics.PushDelivered()
++		}
+ 	}
+ 	return nil
+ }
+diff --git a/internal/ratelimit/limiter.go b/internal/ratelimit/limiter.go
+new file mode 100644
+index 0000000..7d2f977
+--- /dev/null
++++ b/internal/ratelimit/limiter.go
+@@ -0,0 +1,59 @@
++// Package ratelimit provides an atomic Redis-backed per-user send limit.
++package ratelimit
++
++import (
++	"context"
++	"fmt"
++	"strconv"
++	"time"
++
++	"github.com/redis/go-redis/v9"
++)
++
++// Evaluator is the minimal Redis EVAL surface used by Limiter.
++type Evaluator interface {
++	Eval(context.Context, string, []string, ...any) (int64, error)
++}
++
++type Limiter struct {
++	client Evaluator
++	limit  int64
++	window time.Duration
++	prefix string
++}
++
++func New(client Evaluator, limit int, window time.Duration) *Limiter {
++	if limit < 1 {
++		limit = 1
++	}
++	if window <= 0 {
++		window = time.Minute
++	}
++	return &Limiter{client: client, limit: int64(limit), window: window, prefix: "goim:send-limit:"}
++}
++
++// NewRedis adapts a go-redis client to the limiter's small, testable surface.
++func NewRedis(client redis.UniversalClient, limit int, window time.Duration) *Limiter {
++	return New(redisEvaluator{client: client}, limit, window)
++}
++
++type redisEvaluator struct{ client redis.UniversalClient }
++
++func (e redisEvaluator) Eval(ctx context.Context, script string, keys []string, args ...any) (int64, error) {
++	return e.client.Eval(ctx, script, keys, args...).Int64()
++}
++
++const incrementWithExpiry = `local n = redis.call('INCR', KEYS[1]); if n == 1 then redis.call('PEXPIRE', KEYS[1], ARGV[1]); end; return n`
++
++// Allow increments the user's expiring counter atomically and reports whether
++// the resulting request is within the configured window limit.
++func (l *Limiter) Allow(ctx context.Context, userID uint64) (bool, error) {
++	if l == nil || l.client == nil {
++		return false, fmt.Errorf("rate limiter is not configured")
++	}
++	count, err := l.client.Eval(ctx, incrementWithExpiry, []string{l.prefix + strconv.FormatUint(userID, 10)}, l.window.Milliseconds())
++	if err != nil {
++		return false, fmt.Errorf("increment send limit: %w", err)
++	}
++	return count <= l.limit, nil
++}
+diff --git a/internal/ratelimit/limiter_test.go b/internal/ratelimit/limiter_test.go
+new file mode 100644
+index 0000000..97be4fb
+--- /dev/null
++++ b/internal/ratelimit/limiter_test.go
+@@ -0,0 +1,30 @@
++package ratelimit
++
++import (
++	"context"
++	"testing"
++	"time"
++)
++
++func TestLimiterRejectsThirdMessageWithinWindow(t *testing.T) {
++	client := &fakeEvaluator{}
++	limiter := New(client, 2, time.Minute)
++	ctx := context.Background()
++
++	for attempt, want := range []bool{true, true, false} {
++		got, err := limiter.Allow(ctx, 7)
++		if err != nil {
++			t.Fatalf("Allow() attempt %d error = %v", attempt+1, err)
++		}
++		if got != want {
++			t.Fatalf("Allow() attempt %d = %t, want %t", attempt+1, got, want)
++		}
++	}
++}
++
++type fakeEvaluator struct{ count int64 }
++
++func (f *fakeEvaluator) Eval(context.Context, string, []string, ...any) (int64, error) {
++	f.count++
++	return f.count, nil
++}

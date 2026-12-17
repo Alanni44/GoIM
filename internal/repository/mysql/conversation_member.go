@@ -51,6 +51,9 @@ func (r *ConversationMemberRepository) FindOrCreateDirect(ctx context.Context, d
 }
 
 func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (conversation.Conversation, error) {
+	if len(memberIDs) >= conversation.MaxGroupMembers {
+		return conversation.Conversation{}, conversation.ErrGroupFull
+	}
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return conversation.Conversation{}, fmt.Errorf("begin group: %w", err)
@@ -67,6 +70,12 @@ func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID 
 	conversationID := uint64(id)
 	members := append([]uint64{ownerID}, memberIDs...)
 	for index, memberID := range members {
+		if index >= conversation.ConsentThreshold {
+			if _, err := tx.ExecContext(ctx, "INSERT INTO group_invitations (conversation_id, inviter_id, invitee_id) VALUES (?, ?, ?)", conversationID, ownerID, memberID); err != nil {
+				return conversation.Conversation{}, fmt.Errorf("invite group member: %w", err)
+			}
+			continue
+		}
 		role := conversation.RoleMember
 		if index == 0 {
 			role = conversation.RoleAdmin
@@ -113,13 +122,13 @@ func (r *ConversationMemberRepository) MemberRole(ctx context.Context, conversat
 	return role, nil
 }
 
-func (r *ConversationMemberRepository) AddMember(ctx context.Context, conversationID, userID uint64, role conversation.Role) error {
-	if _, err := r.db.ExecContext(ctx,
-		"INSERT IGNORE INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)", conversationID, userID, role,
-	); err != nil {
-		return fmt.Errorf("add conversation member: %w", err)
+func (r *ConversationMemberRepository) MemberHistoryBoundary(ctx context.Context, conversationID, userID uint64) (uint64, error) {
+	var boundary uint64
+	err := r.db.QueryRowContext(ctx, "SELECT history_after_sequence FROM conversation_members WHERE conversation_id=? AND user_id=?", conversationID, userID).Scan(&boundary)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, conversation.ErrNotMember
 	}
-	return nil
+	return boundary, err
 }
 
 func (r *ConversationMemberRepository) ListMessages(ctx context.Context, conversationID, after uint64, limit int) ([]conversation.Message, error) {
@@ -198,3 +207,25 @@ func (r *ConversationMemberRepository) ReadState(ctx context.Context, conversati
 }
 
 var _ conversation.Repository = (*ConversationMemberRepository)(nil)
+
+func (r *ConversationMemberRepository) ListUserConversations(ctx context.Context, userID uint64) ([]conversation.Summary, error) {
+	rows, err := r.db.QueryContext(ctx, `SELECT c.id, c.type, c.max_sequence, mine.last_read_sequence,
+ COALESCE(peer.user_id, 0), COALESCE(u.display_name, '')
+ FROM conversation_members mine JOIN conversations c ON c.id = mine.conversation_id
+ LEFT JOIN conversation_members peer ON peer.conversation_id = c.id AND peer.user_id <> mine.user_id AND c.type = 'DIRECT'
+ LEFT JOIN users u ON u.id = peer.user_id
+ WHERE mine.user_id = ? ORDER BY c.id DESC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user conversations: %w", err)
+	}
+	defer rows.Close()
+	values := make([]conversation.Summary, 0)
+	for rows.Next() {
+		var value conversation.Summary
+		if err := rows.Scan(&value.ID, &value.Type, &value.MaxSequence, &value.LastReadSequence, &value.PeerID, &value.PeerName); err != nil {
+			return nil, fmt.Errorf("scan user conversation: %w", err)
+		}
+		values = append(values, value)
+	}
+	return values, rows.Err()
+}

@@ -1,0 +1,6 @@
+=== RUN   TestOutboxClaimsOnlyOldestUnpublishedEventPerConversation
+--- PASS: TestOutboxClaimsOnlyOldestUnpublishedEventPerConversation (0.86s)
+=== RUN   TestOutboxClaimDoesNotBlockNewMessageEvents
+--- PASS: TestOutboxClaimDoesNotBlockNewMessageEvents (1.02s)
+PASS
+ok  	goim/internal/repository/mysql	1.987s

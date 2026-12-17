@@ -1,0 +1,12 @@
+.git
+.gocache
+.gotmp
+.tmp
+.test-cache*
+.superpowers
+.idea
+.worktrees
+.env
+*.key
+coverage.out
+bin

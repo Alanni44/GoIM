@@ -1,0 +1,2 @@
+starting load
+load {"ack_count":20,"ack_latency":{"p50_ms":37.9038,"p95_ms":37.9038,"p99_ms":37.9038},"body_bytes":256,"connections":40,"delivery_latency":{"p50_ms":2900.6137,"p95_ms":2984.165,"p99_ms":2992.189},"duplicates":0,"end_to_end_elapsed_seconds":2.9921889999999998,"messages":20,"pairs":20,"passed":true,"per_sender_interval_seconds":5,"send_elapsed_seconds":0.0379038,"unique_delivered":20}

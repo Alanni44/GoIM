@@ -1,0 +1,4 @@
+=== RUN   TestCompleteLoopAcrossTwoGateways
+--- PASS: TestCompleteLoopAcrossTwoGateways (2.40s)
+PASS
+ok  	goim/integration	2.510s

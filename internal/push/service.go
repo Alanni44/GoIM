@@ -3,14 +3,16 @@ package push
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/observability"
+	"goim/internal/rpcsecurity"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials"
 )
 
 type MessageCreated struct {
@@ -27,10 +29,20 @@ type Routes interface {
 type Dialer interface {
 	Deliver(context.Context, string, uint64, *imv1.DeliverMessageRequest) error
 }
-type GRPCDialer struct{}
+type GRPCDialer struct {
+	Credentials credentials.TransportCredentials
+}
 
-func (GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request *imv1.DeliverMessageRequest) error {
-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
+func (d GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request *imv1.DeliverMessageRequest) error {
+	cred := d.Credentials
+	if cred == nil {
+		var err error
+		cred, err = rpcsecurity.LoadEnvironment().ClientCredentials()
+		if err != nil {
+			return err
+		}
+	}
+	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(cred))
 	if err != nil {
 		return err
 	}
@@ -60,29 +72,37 @@ func NewService(routes Routes, dialer Dialer, timeout time.Duration, metrics ...
 // Handle intentionally does not suppress duplicate message IDs: publisher and
 // Kafka retries are at-least-once, and clients deduplicate by message_id.
 func (s *Service) Handle(ctx context.Context, event MessageCreated) error {
-	for _, recipientID := range event.RecipientIDs {
-		if recipientID == 0 || recipientID == event.SenderID {
+	_, err := s.handleRecipients(ctx, event, event.RecipientIDs)
+	return err
+}
+
+func (s *Service) handleRecipients(ctx context.Context, event MessageCreated, recipients []uint64) ([]uint64, error) {
+	var failed []uint64
+	var failures []error
+	seen := make(map[uint64]bool, len(recipients))
+	for _, id := range recipients {
+		if id == 0 || id == event.SenderID || seen[id] {
 			continue
 		}
-		address, online, err := s.routes.Get(ctx, strconv.FormatUint(recipientID, 10))
-		if err != nil {
-			return fmt.Errorf("find route for recipient %d: %w", recipientID, err)
-		}
-		if !online {
-			continue
+		seen[id] = true
+		if err := ctx.Err(); err != nil {
+			return failed, err
 		}
 		deliveryCtx, cancel := context.WithTimeout(ctx, s.timeout)
-		err = s.dialer.Deliver(deliveryCtx, address, recipientID, &imv1.DeliverMessageRequest{MessageId: event.MessageID, ConversationId: event.ConversationID, Sequence: event.Sequence, SenderId: event.SenderID, RecipientId: recipientID, Content: event.Content})
+		address, online, err := s.routes.Get(deliveryCtx, strconv.FormatUint(id, 10))
+		if err == nil && online {
+			err = s.dialer.Deliver(deliveryCtx, address, id, &imv1.DeliverMessageRequest{MessageId: event.MessageID, ConversationId: event.ConversationID, Sequence: event.Sequence, SenderId: event.SenderID, RecipientId: id, Content: event.Content})
+		}
 		cancel()
 		if err != nil {
+			failed = append(failed, id)
+			failures = append(failures, fmt.Errorf("deliver message %d to recipient %d: %w", event.MessageID, id, err))
 			if s.metrics != nil {
 				s.metrics.PushFailed()
 			}
-			return fmt.Errorf("deliver message %d to recipient %d: %w", event.MessageID, recipientID, err)
-		}
-		if s.metrics != nil {
+		} else if online && s.metrics != nil {
 			s.metrics.PushDelivered()
 		}
 	}
-	return nil
+	return failed, errors.Join(failures...)
 }

@@ -20,6 +20,7 @@ import (
 	"goim/internal/message"
 	"goim/internal/observability"
 	"goim/internal/repository/mysql"
+	"goim/internal/rpcsecurity"
 )
 
 func main() { run("message") }
@@ -47,7 +48,11 @@ func run(service string) {
 		log.Fatalf("listen Message gRPC: %v", err)
 	}
 	metrics := observability.NewMetrics()
-	grpcServer := grpc.NewServer()
+	rpcOptions, err := rpcsecurity.LoadEnvironment().ServerOptions("gateway")
+	if err != nil {
+		log.Fatalf("configure RPC security: %v", err)
+	}
+	grpcServer := grpc.NewServer(rpcOptions...)
 	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
 	grpcErrors := make(chan error, 1)
 	go func() { grpcErrors <- grpcServer.Serve(listener) }()

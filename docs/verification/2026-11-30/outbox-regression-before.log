@@ -1,0 +1,6 @@
+=== RUN   TestOutboxClaimDoesNotBlockNewMessageEvents
+    outbox_send_test.go:37: new send blocked by an outstanding claim: insert message outbox event: context deadline exceeded
+--- FAIL: TestOutboxClaimDoesNotBlockNewMessageEvents (1.90s)
+FAIL
+FAIL	goim/internal/repository/mysql	2.828s
+FAIL

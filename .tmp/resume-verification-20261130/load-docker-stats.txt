@@ -1,0 +1,4 @@
+goim-resume-20261130-gateway-1-1 0.36% 10.86MiB / 7.625GiB
+goim-resume-20261130-gateway-2-1 0.00% 16.67MiB / 7.625GiB
+goim-resume-20261130-outbox-1 2.14% 9.57MiB / 7.625GiB
+goim-resume-20261130-push-1 0.53% 11.33MiB / 7.625GiB

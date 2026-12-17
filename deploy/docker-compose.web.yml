@@ -1,0 +1,40 @@
+services:
+  mysql:
+    ports: !override ["13306:3306"]
+  redis:
+    ports: !override ["16379:6379"]
+  api:
+    environment:
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+  gateway-1:
+    environment:
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+  gateway-2:
+    environment:
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+  message:
+    environment:
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+  push:
+    environment:
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+  outbox:
+    environment:
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+  web:
+    build: ..
+    command: ["go", "run", "./cmd/web"]
+    environment:
+      GOIM_WEB_API: http://api:8080
+      GOIM_WEB_GATEWAY: http://gateway-1:8080
+      GOFLAGS: -p=1
+      GOMAXPROCS: 2
+    ports: ["3000:3000"]
+    depends_on: [api, gateway-1]
+    profiles: ["integration"]

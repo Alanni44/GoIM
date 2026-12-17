@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -26,12 +25,11 @@ func (h *groupHandler) create(c *gin.Context) {
 		return
 	}
 	var request createGroupRequest
-	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
-		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+	if !decodeGroupRequest(c, &request) {
 		return
 	}
 	group, err := h.service.CreateGroup(c.Request.Context(), userID, request.MemberIDs)
-	if errors.Is(err, conversation.ErrInvalidMember) {
+	if errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrGroupFull) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
@@ -60,16 +58,15 @@ func (h *groupHandler) addMember(c *gin.Context) {
 		return
 	}
 	var request addGroupMemberRequest
-	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
-		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+	if !decodeGroupRequest(c, &request) {
 		return
 	}
-	err := h.service.AddMember(c.Request.Context(), actorID, conversationID, request.UserID)
+	admission, err := h.service.InviteMember(c.Request.Context(), actorID, conversationID, request.UserID)
 	if errors.Is(err, conversation.ErrNotGroupAdmin) || errors.Is(err, conversation.ErrNotMember) {
 		writeError(c, http.StatusForbidden, "forbidden", "group administrator required")
 		return
 	}
-	if errors.Is(err, conversation.ErrNotGroup) || errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrConversationNotFound) {
+	if errors.Is(err, conversation.ErrNotGroup) || errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrConversationNotFound) || errors.Is(err, conversation.ErrGroupFull) {
 		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
 		return
 	}
@@ -77,5 +74,9 @@ func (h *groupHandler) addMember(c *gin.Context) {
 		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	c.Status(http.StatusNoContent)
+	if admission.Joined {
+		c.Status(http.StatusNoContent)
+	} else {
+		writeJSON(c, http.StatusAccepted, admission)
+	}
 }

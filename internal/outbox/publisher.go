@@ -21,6 +21,8 @@ func NewKafkaProducer(writer *kafka.Writer) *KafkaProducer {
 	// Configure before the writer is used: each conversation key must retain
 	// one partition even when a topic has multiple partitions.
 	writer.Balancer = &kafka.Hash{}
+	// PublishOnce waits for each event, so a batch cannot accumulate here.
+	writer.BatchSize = 1
 	return &KafkaProducer{writer: writer}
 }
 func (p *KafkaProducer) Publish(ctx context.Context, record Record) error {

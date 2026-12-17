@@ -1,0 +1,804 @@
+# Review package: 44cba53..3d25bab
+
+## Commits
+3d25bab fix: equalize login failure bcrypt work
+8462718 feat: add user authentication API
+
+## Files changed
+ go.mod                                          |   1 +
+ go.sum                                          |   2 +
+ internal/auth/jwt.go                            | 103 ++++++++++++++++
+ internal/auth/password.go                       |  31 +++++
+ internal/auth/service.go                        |  78 ++++++++++++
+ internal/auth/service_test.go                   | 130 ++++++++++++++++++++
+ internal/repository/mysql/user.go               |  53 ++++++++
+ internal/transport/httpapi/auth_handler.go      |  76 ++++++++++++
+ internal/transport/httpapi/auth_handler_test.go | 157 ++++++++++++++++++++++++
+ internal/transport/httpapi/errors.go            |  17 +++
+ internal/transport/httpapi/router.go            |  35 ++++++
+ 11 files changed, 683 insertions(+)
+
+## Diff
+diff --git a/go.mod b/go.mod
+index a764e91..c3707c2 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,16 +1,17 @@
+ module goim
+ 
+ go 1.26
+ 
+ require (
+ 	github.com/go-sql-driver/mysql v1.9.3
++	golang.org/x/crypto v0.39.0
+ 	google.golang.org/grpc v1.75.1
+ 	google.golang.org/protobuf v1.36.9
+ 	gopkg.in/yaml.v3 v3.0.1
+ )
+ 
+ require (
+ 	filippo.io/edwards25519 v1.1.0 // indirect
+ 	golang.org/x/net v0.41.0 // indirect
+ 	golang.org/x/sys v0.33.0 // indirect
+ 	golang.org/x/text v0.26.0 // indirect
+diff --git a/go.sum b/go.sum
+index 2ab9193..68d1403 100644
+--- a/go.sum
++++ b/go.sum
+@@ -17,20 +17,22 @@ go.opentelemetry.io/auto/sdk v1.1.0/go.mod h1:3wSPjt5PWp2RhlCcmmOial7AvC4DQqZb7a
+ go.opentelemetry.io/otel v1.37.0 h1:9zhNfelUvx0KBfu/gb+ZgeAfAgtWrfHJZcAqFC228wQ=
+ go.opentelemetry.io/otel v1.37.0/go.mod h1:ehE/umFRLnuLa/vSccNq9oS1ErUlkkK71gMcN34UG8I=
+ go.opentelemetry.io/otel/metric v1.37.0 h1:mvwbQS5m0tbmqML4NqK+e3aDiO02vsf/WgbsdpcPoZE=
+ go.opentelemetry.io/otel/metric v1.37.0/go.mod h1:04wGrZurHYKOc+RKeye86GwKiTb9FKm1WHtO+4EVr2E=
+ go.opentelemetry.io/otel/sdk v1.37.0 h1:ItB0QUqnjesGRvNcmAcU0LyvkVyGJ2xftD29bWdDvKI=
+ go.opentelemetry.io/otel/sdk v1.37.0/go.mod h1:VredYzxUvuo2q3WRcDnKDjbdvmO0sCzOvVAiY+yUkAg=
+ go.opentelemetry.io/otel/sdk/metric v1.37.0 h1:90lI228XrB9jCMuSdA0673aubgRobVZFhbjxHHspCPc=
+ go.opentelemetry.io/otel/sdk/metric v1.37.0/go.mod h1:cNen4ZWfiD37l5NhS+Keb5RXVWZWpRE+9WyVCpbo5ps=
+ go.opentelemetry.io/otel/trace v1.37.0 h1:HLdcFNbRQBE2imdSEgm/kwqmQj1Or1l/7bW6mxVK7z4=
+ go.opentelemetry.io/otel/trace v1.37.0/go.mod h1:TlgrlQ+PtQO5XFerSPUYG0JSgGyryXewPGyayAWSBS0=
++golang.org/x/crypto v0.39.0 h1:SHs+kF4LP+f+p14esP5jAoDpHU8Gu/v9lFRK6IT5imM=
++golang.org/x/crypto v0.39.0/go.mod h1:L+Xg3Wf6HoL4Bn4238Z6ft6KfEpN0tJGo53AAPC632U=
+ golang.org/x/net v0.41.0 h1:vBTly1HeNPEn3wtREYfy4GZ/NECgw2Cnl+nK6Nz3uvw=
+ golang.org/x/net v0.41.0/go.mod h1:B/K4NNqkfmg07DQYrbwvSluqCJOOXwUjeb/5lOisjbA=
+ golang.org/x/sys v0.33.0 h1:q3i8TbbEz+JRD9ywIRlyRAQbM0qF7hu24q3teo2hbuw=
+ golang.org/x/sys v0.33.0/go.mod h1:BJP2sWEmIv4KK5OTEluFJCKSidICx8ciO85XgH3Ak8k=
+ golang.org/x/text v0.26.0 h1:P42AVeLghgTYr4+xUnTRKDMqpar+PtX7KWuNQL21L8M=
+ golang.org/x/text v0.26.0/go.mod h1:QK15LZJUUQVJxhz7wXgxSy/CJaTFjd0G+YLonydOVQA=
+ gonum.org/v1/gonum v0.16.0 h1:5+ul4Swaf3ESvrOnidPp4GZbzf0mxVQpDCYUQE7OJfk=
+ gonum.org/v1/gonum v0.16.0/go.mod h1:fef3am4MQ93R2HHpKnLk4/Tbh/s0+wqD5nfa6Pnwy4E=
+ google.golang.org/genproto/googleapis/rpc v0.0.0-20250707201910-8d1bb00bc6a7 h1:pFyd6EwwL2TqFf8emdthzeX+gZE1ElRq3iM8pui4KBY=
+ google.golang.org/genproto/googleapis/rpc v0.0.0-20250707201910-8d1bb00bc6a7/go.mod h1:qQ0YXyHHx3XkvlzUtpXDkS29lDSafHMZBAZDc03LQ3A=
+diff --git a/internal/auth/jwt.go b/internal/auth/jwt.go
+new file mode 100644
+index 0000000..d6667a8
+--- /dev/null
++++ b/internal/auth/jwt.go
+@@ -0,0 +1,103 @@
++package auth
++
++import (
++	"context"
++	"crypto/hmac"
++	"crypto/sha256"
++	"encoding/base64"
++	"encoding/json"
++	"errors"
++	"strconv"
++	"strings"
++	"time"
++)
++
++var ErrInvalidToken = errors.New("invalid token")
++
++type contextKey struct{}
++
++type TokenManager struct {
++	secret []byte
++	ttl    time.Duration
++	now    func() time.Time
++}
++
++type TokenVerifier interface {
++	Verify(token string) (uint64, error)
++}
++
++func NewTokenManager(secret string, ttl time.Duration) *TokenManager {
++	return &TokenManager{secret: []byte(secret), ttl: ttl, now: time.Now}
++}
++
++func (m *TokenManager) Issue(userID uint64) (string, error) {
++	header, err := json.Marshal(struct {
++		Algorithm string `json:"alg"`
++		Type      string `json:"typ"`
++	}{Algorithm: "HS256", Type: "JWT"})
++	if err != nil {
++		return "", ErrInvalidToken
++	}
++	claims, err := json.Marshal(struct {
++		Subject   string `json:"sub"`
++		ExpiresAt int64  `json:"exp"`
++	}{Subject: strconv.FormatUint(userID, 10), ExpiresAt: m.now().Add(m.ttl).Unix()})
++	if err != nil {
++		return "", ErrInvalidToken
++	}
++	unsigned := base64.RawURLEncoding.EncodeToString(header) + "." + base64.RawURLEncoding.EncodeToString(claims)
++	return unsigned + "." + m.sign(unsigned), nil
++}
++
++func (m *TokenManager) Verify(token string) (uint64, error) {
++	parts := strings.Split(token, ".")
++	if len(parts) != 3 || parts[0] == "" || parts[1] == "" || parts[2] == "" {
++		return 0, ErrInvalidToken
++	}
++	unsigned := parts[0] + "." + parts[1]
++	providedSignature, err := base64.RawURLEncoding.DecodeString(parts[2])
++	if err != nil || !hmac.Equal(providedSignature, m.signBytes(unsigned)) {
++		return 0, ErrInvalidToken
++	}
++
++	var header struct {
++		Algorithm string `json:"alg"`
++		Type      string `json:"typ"`
++	}
++	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
++	if err != nil || json.Unmarshal(headerBytes, &header) != nil || header.Algorithm != "HS256" || header.Type != "JWT" {
++		return 0, ErrInvalidToken
++	}
++	var claims struct {
++		Subject   string `json:"sub"`
++		ExpiresAt int64  `json:"exp"`
++	}
++	claimBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
++	if err != nil || json.Unmarshal(claimBytes, &claims) != nil || claims.ExpiresAt <= m.now().Unix() {
++		return 0, ErrInvalidToken
++	}
++	userID, err := strconv.ParseUint(claims.Subject, 10, 64)
++	if err != nil || userID == 0 {
++		return 0, ErrInvalidToken
++	}
++	return userID, nil
++}
++
++func (m *TokenManager) sign(value string) string {
++	return base64.RawURLEncoding.EncodeToString(m.signBytes(value))
++}
++
++func (m *TokenManager) signBytes(value string) []byte {
++	mac := hmac.New(sha256.New, m.secret)
++	_, _ = mac.Write([]byte(value))
++	return mac.Sum(nil)
++}
++
++func ContextWithUserID(ctx context.Context, userID uint64) context.Context {
++	return context.WithValue(ctx, contextKey{}, userID)
++}
++
++func UserIDFromContext(ctx context.Context) (uint64, bool) {
++	userID, ok := ctx.Value(contextKey{}).(uint64)
++	return userID, ok && userID != 0
++}
+diff --git a/internal/auth/password.go b/internal/auth/password.go
+new file mode 100644
+index 0000000..fb9c1fc
+--- /dev/null
++++ b/internal/auth/password.go
+@@ -0,0 +1,31 @@
++package auth
++
++import "golang.org/x/crypto/bcrypt"
++
++const bcryptCost = bcrypt.DefaultCost
++
++// dummyPasswordHash is a valid bcrypt hash used when a user lookup fails so
++// that login failure paths still perform one bcrypt comparison.
++const dummyPasswordHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
++
++type passwordComparer interface {
++	Matches(hash, password string) bool
++}
++
++type bcryptPasswordComparer struct{}
++
++func (bcryptPasswordComparer) Matches(hash, password string) bool {
++	return passwordMatches(hash, password)
++}
++
++func hashPassword(password string) (string, error) {
++	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
++	if err != nil {
++		return "", err
++	}
++	return string(hash), nil
++}
++
++func passwordMatches(hash, password string) bool {
++	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
++}
+diff --git a/internal/auth/service.go b/internal/auth/service.go
+new file mode 100644
+index 0000000..a270e56
+--- /dev/null
++++ b/internal/auth/service.go
+@@ -0,0 +1,78 @@
++package auth
++
++import (
++	"context"
++	"errors"
++	"strings"
++)
++
++var (
++	ErrInvalidCredentials     = errors.New("invalid credentials")
++	ErrEmailAlreadyRegistered = errors.New("email already registered")
++	ErrInvalidRegistration    = errors.New("invalid registration")
++	ErrRegistrationFailed     = errors.New("registration failed")
++	ErrUserNotFound           = errors.New("user not found")
++)
++
++type User struct {
++	ID           uint64
++	Email        string
++	PasswordHash string
++	DisplayName  string
++}
++
++type UserStore interface {
++	Create(ctx context.Context, email, passwordHash, displayName string) (User, error)
++	FindByEmail(ctx context.Context, email string) (User, error)
++}
++
++type Service struct {
++	users     UserStore
++	tokens    *TokenManager
++	passwords passwordComparer
++}
++
++func NewService(users UserStore, tokens *TokenManager) *Service {
++	return newService(users, tokens, bcryptPasswordComparer{})
++}
++
++func newService(users UserStore, tokens *TokenManager, passwords passwordComparer) *Service {
++	return &Service{users: users, tokens: tokens, passwords: passwords}
++}
++
++func (s *Service) Register(ctx context.Context, email, password, displayName string) (User, error) {
++	email = strings.TrimSpace(email)
++	displayName = strings.TrimSpace(displayName)
++	if email == "" || password == "" || displayName == "" {
++		return User{}, ErrInvalidRegistration
++	}
++	hash, err := hashPassword(password)
++	if err != nil {
++		return User{}, ErrInvalidRegistration
++	}
++	user, err := s.users.Create(ctx, email, hash, displayName)
++	if err != nil {
++		if errors.Is(err, ErrEmailAlreadyRegistered) {
++			return User{}, ErrEmailAlreadyRegistered
++		}
++		return User{}, ErrRegistrationFailed
++	}
++	user.PasswordHash = ""
++	return user, nil
++}
++
++func (s *Service) Login(ctx context.Context, email, password string) (string, error) {
++	user, err := s.users.FindByEmail(ctx, strings.TrimSpace(email))
++	if err != nil {
++		_ = s.passwords.Matches(dummyPasswordHash, password)
++		return "", ErrInvalidCredentials
++	}
++	if !s.passwords.Matches(user.PasswordHash, password) {
++		return "", ErrInvalidCredentials
++	}
++	token, err := s.tokens.Issue(user.ID)
++	if err != nil {
++		return "", ErrInvalidCredentials
++	}
++	return token, nil
++}
+diff --git a/internal/auth/service_test.go b/internal/auth/service_test.go
+new file mode 100644
+index 0000000..9df28ef
+--- /dev/null
++++ b/internal/auth/service_test.go
+@@ -0,0 +1,130 @@
++package auth
++
++import (
++	"context"
++	"errors"
++	"testing"
++	"time"
++)
++
++func TestRegisterHashesPasswordAndLoginIssuesToken(t *testing.T) {
++	users := &memoryUsers{}
++	tokens := NewTokenManager("test-signing-key", time.Hour)
++	service := NewService(users, tokens)
++
++	registered, err := service.Register(context.Background(), "a@b.test", "correct horse", "Alice")
++	if err != nil {
++		t.Fatalf("Register() error = %v", err)
++	}
++	if registered.ID == 0 {
++		t.Fatal("Register() returned a zero user ID")
++	}
++	if users.passwordHash == "correct horse" || users.passwordHash == "" {
++		t.Fatal("Register() did not store a password hash")
++	}
++
++	token, err := service.Login(context.Background(), "a@b.test", "correct horse")
++	if err != nil {
++		t.Fatalf("Login() error = %v", err)
++	}
++	userID, err := tokens.Verify(token)
++	if err != nil {
++		t.Fatalf("Verify() error = %v", err)
++	}
++	if userID != registered.ID {
++		t.Fatalf("token user ID = %d, want %d", userID, registered.ID)
++	}
++}
++
++func TestLoginDoesNotRevealWhetherCredentialsAreInvalid(t *testing.T) {
++	users := &memoryUsers{user: User{ID: 1, Email: "a@b.test", PasswordHash: mustHash(t, "correct horse")}}
++	service := NewService(users, NewTokenManager("test-signing-key", time.Hour))
++
++	_, err := service.Login(context.Background(), "a@b.test", "wrong password")
++	if !errors.Is(err, ErrInvalidCredentials) {
++		t.Fatalf("Login() error = %v, want ErrInvalidCredentials", err)
++	}
++
++	_, err = service.Login(context.Background(), "missing@b.test", "wrong password")
++	if !errors.Is(err, ErrInvalidCredentials) {
++		t.Fatalf("Login() missing user error = %v, want ErrInvalidCredentials", err)
++	}
++}
++
++func TestLoginRunsPasswordComparisonForMissingUser(t *testing.T) {
++	comparer := &recordingPasswordComparer{}
++	service := newService(&memoryUsers{}, NewTokenManager("test-signing-key", time.Hour), comparer)
++
++	_, err := service.Login(context.Background(), "missing@b.test", "wrong password")
++
++	if !errors.Is(err, ErrInvalidCredentials) {
++		t.Fatalf("Login() error = %v, want ErrInvalidCredentials", err)
++	}
++	if comparer.calls != 1 {
++		t.Fatalf("password comparisons = %d, want 1", comparer.calls)
++	}
++	if comparer.hash != dummyPasswordHash {
++		t.Fatalf("comparison hash = %q, want dummy password hash", comparer.hash)
++	}
++	if comparer.password != "wrong password" {
++		t.Fatalf("comparison password = %q, want submitted password", comparer.password)
++	}
++}
++
++func TestRegisterDoesNotExposeStoreErrors(t *testing.T) {
++	users := &memoryUsers{createErr: errors.New("database password leaked")}
++	service := NewService(users, NewTokenManager("test-signing-key", time.Hour))
++
++	_, err := service.Register(context.Background(), "a@b.test", "correct horse", "Alice")
++
++	if !errors.Is(err, ErrRegistrationFailed) {
++		t.Fatalf("Register() error = %v, want ErrRegistrationFailed", err)
++	}
++}
++
++func mustHash(t *testing.T, password string) string {
++	t.Helper()
++	hash, err := hashPassword(password)
++	if err != nil {
++		t.Fatalf("hash password: %v", err)
++	}
++	return hash
++}
++
++type memoryUsers struct {
++	user         User
++	passwordHash string
++	createErr    error
++}
++
++type recordingPasswordComparer struct {
++	calls    int
++	hash     string
++	password string
++}
++
++func (c *recordingPasswordComparer) Matches(hash, password string) bool {
++	c.calls++
++	c.hash = hash
++	c.password = password
++	return false
++}
++
++func (m *memoryUsers) Create(_ context.Context, email, passwordHash, displayName string) (User, error) {
++	if m.createErr != nil {
++		return User{}, m.createErr
++	}
++	if m.user.ID != 0 {
++		return User{}, ErrEmailAlreadyRegistered
++	}
++	m.passwordHash = passwordHash
++	m.user = User{ID: 1, Email: email, PasswordHash: passwordHash, DisplayName: displayName}
++	return m.user, nil
++}
++
++func (m *memoryUsers) FindByEmail(_ context.Context, email string) (User, error) {
++	if m.user.ID == 0 || m.user.Email != email {
++		return User{}, ErrUserNotFound
++	}
++	return m.user, nil
++}
+diff --git a/internal/repository/mysql/user.go b/internal/repository/mysql/user.go
+new file mode 100644
+index 0000000..89ca5b5
+--- /dev/null
++++ b/internal/repository/mysql/user.go
+@@ -0,0 +1,53 @@
++package mysql
++
++import (
++	"context"
++	"database/sql"
++	"errors"
++
++	"github.com/go-sql-driver/mysql"
++	"goim/internal/auth"
++)
++
++type UserRepository struct {
++	db *sql.DB
++}
++
++func NewUserRepository(db *sql.DB) *UserRepository {
++	return &UserRepository{db: db}
++}
++
++func (r *UserRepository) Create(ctx context.Context, email, passwordHash, displayName string) (auth.User, error) {
++	result, err := r.db.ExecContext(ctx,
++		"INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?)",
++		email, passwordHash, displayName,
++	)
++	if err != nil {
++		var mysqlErr *mysql.MySQLError
++		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
++			return auth.User{}, auth.ErrEmailAlreadyRegistered
++		}
++		return auth.User{}, errors.New("create user failed")
++	}
++	id, err := result.LastInsertId()
++	if err != nil || id <= 0 {
++		return auth.User{}, errors.New("create user failed")
++	}
++	return auth.User{ID: uint64(id), Email: email, PasswordHash: passwordHash, DisplayName: displayName}, nil
++}
++
++func (r *UserRepository) FindByEmail(ctx context.Context, email string) (auth.User, error) {
++	var user auth.User
++	err := r.db.QueryRowContext(ctx,
++		"SELECT id, username, password_hash, display_name FROM users WHERE username = ?", email,
++	).Scan(&user.ID, &user.Email, &user.PasswordHash, &user.DisplayName)
++	if errors.Is(err, sql.ErrNoRows) {
++		return auth.User{}, auth.ErrUserNotFound
++	}
++	if err != nil {
++		return auth.User{}, errors.New("find user failed")
++	}
++	return user, nil
++}
++
++var _ auth.UserStore = (*UserRepository)(nil)
+diff --git a/internal/transport/httpapi/auth_handler.go b/internal/transport/httpapi/auth_handler.go
+new file mode 100644
+index 0000000..d4d6da4
+--- /dev/null
++++ b/internal/transport/httpapi/auth_handler.go
+@@ -0,0 +1,76 @@
++package httpapi
++
++import (
++	"encoding/json"
++	"errors"
++	"net/http"
++
++	"goim/internal/auth"
++)
++
++type authHandler struct {
++	service *auth.Service
++}
++
++type registerRequest struct {
++	Email       string `json:"email"`
++	Password    string `json:"password"`
++	DisplayName string `json:"display_name"`
++}
++
++func (h *authHandler) register(w http.ResponseWriter, r *http.Request) {
++	var request registerRequest
++	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
++		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
++		return
++	}
++	user, err := h.service.Register(r.Context(), request.Email, request.Password, request.DisplayName)
++	if errors.Is(err, auth.ErrEmailAlreadyRegistered) {
++		writeError(w, http.StatusConflict, "email_already_registered", "email already registered")
++		return
++	}
++	if err != nil {
++		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
++		return
++	}
++	writeJSON(w, http.StatusCreated, struct {
++		User publicUser `json:"user"`
++	}{User: newPublicUser(user)})
++}
++
++type loginRequest struct {
++	Email    string `json:"email"`
++	Password string `json:"password"`
++}
++
++func (h *authHandler) login(w http.ResponseWriter, r *http.Request) {
++	var request loginRequest
++	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
++		writeError(w, http.StatusBadRequest, "invalid_request", "invalid request")
++		return
++	}
++	token, err := h.service.Login(r.Context(), request.Email, request.Password)
++	if err != nil {
++		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid email or password")
++		return
++	}
++	writeJSON(w, http.StatusOK, struct {
++		Token string `json:"token"`
++	}{Token: token})
++}
++
++type publicUser struct {
++	ID          uint64 `json:"id"`
++	Email       string `json:"email"`
++	DisplayName string `json:"display_name"`
++}
++
++func newPublicUser(user auth.User) publicUser {
++	return publicUser{ID: user.ID, Email: user.Email, DisplayName: user.DisplayName}
++}
++
++func writeJSON(w http.ResponseWriter, status int, value any) {
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(status)
++	_ = json.NewEncoder(w).Encode(value)
++}
+diff --git a/internal/transport/httpapi/auth_handler_test.go b/internal/transport/httpapi/auth_handler_test.go
+new file mode 100644
+index 0000000..f0a8ded
+--- /dev/null
++++ b/internal/transport/httpapi/auth_handler_test.go
+@@ -0,0 +1,157 @@
++package httpapi_test
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++	"time"
++
++	"goim/internal/auth"
++	"goim/internal/transport/httpapi"
++)
++
++func TestRegisterCreatesUser(t *testing.T) {
++	router, _ := newRouter(t)
++	rr := httptest.NewRecorder()
++
++	router.ServeHTTP(rr, newJSONRequest("POST", "/v1/auth/register", `{"email":"a@b.test","password":"correct horse","display_name":"Alice"}`))
++
++	if rr.Code != http.StatusCreated {
++		t.Fatalf("register status = %d, want %d; body=%s", rr.Code, http.StatusCreated, rr.Body.String())
++	}
++	var response struct {
++		User struct {
++			ID          uint64 `json:"id"`
++			Email       string `json:"email"`
++			DisplayName string `json:"display_name"`
++		} `json:"user"`
++	}
++	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
++		t.Fatalf("decode register response: %v", err)
++	}
++	if response.User.ID == 0 || response.User.Email != "a@b.test" || response.User.DisplayName != "Alice" {
++		t.Fatalf("register response user = %+v, want created public user", response.User)
++	}
++}
++
++func TestLoginReturnsBearerToken(t *testing.T) {
++	router, service := newRouter(t)
++	if _, err := service.Register(context.Background(), "a@b.test", "correct horse", "Alice"); err != nil {
++		t.Fatalf("seed user: %v", err)
++	}
++	rr := httptest.NewRecorder()
++
++	router.ServeHTTP(rr, newJSONRequest("POST", "/v1/auth/login", `{"email":"a@b.test","password":"correct horse"}`))
++
++	if rr.Code != http.StatusOK {
++		t.Fatalf("login status = %d, want %d; body=%s", rr.Code, http.StatusOK, rr.Body.String())
++	}
++	var response struct {
++		Token string `json:"token"`
++	}
++	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
++		t.Fatalf("decode login response: %v", err)
++	}
++	if response.Token == "" {
++		t.Fatal("login response token is empty")
++	}
++}
++
++func TestLoginInvalidCredentialsUsesStableError(t *testing.T) {
++	router, _ := newRouter(t)
++	rr := httptest.NewRecorder()
++
++	router.ServeHTTP(rr, newJSONRequest("POST", "/v1/auth/login", `{"email":"missing@b.test","password":"wrong"}`))
++
++	if rr.Code != http.StatusUnauthorized {
++		t.Fatalf("login status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
++	}
++	if got, want := rr.Body.String(), "{\"code\":\"invalid_credentials\",\"message\":\"invalid email or password\"}\n"; got != want {
++		t.Fatalf("login error = %s, want %s", got, want)
++	}
++}
++
++func TestRequireUserRejectsMissingBearerToken(t *testing.T) {
++	router, _ := newRouter(t)
++	rr := httptest.NewRecorder()
++
++	router.ServeHTTP(rr, newJSONRequest("GET", "/v1/me", ""))
++
++	if rr.Code != http.StatusUnauthorized {
++		t.Fatalf("protected status = %d, want %d; body=%s", rr.Code, http.StatusUnauthorized, rr.Body.String())
++	}
++	if got, want := rr.Body.String(), "{\"code\":\"unauthenticated\",\"message\":\"authentication required\"}\n"; got != want {
++		t.Fatalf("protected error = %s, want %s", got, want)
++	}
++}
++
++func TestRequireUserAddsNumericPrincipalToContext(t *testing.T) {
++	tokens := auth.NewTokenManager("test-signing-key", time.Hour)
++	token, err := tokens.Issue(42)
++	if err != nil {
++		t.Fatalf("issue token: %v", err)
++	}
++	var receivedUserID uint64
++	handler := httpapi.RequireUser(tokens, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var ok bool
++		receivedUserID, ok = auth.UserIDFromContext(r.Context())
++		if !ok {
++			t.Fatal("UserIDFromContext() did not return a principal")
++		}
++		w.WriteHeader(http.StatusNoContent)
++	}))
++	req := newJSONRequest("GET", "/v1/me", "")
++	req.Header.Set("Authorization", "Bearer "+token)
++	rr := httptest.NewRecorder()
++
++	handler.ServeHTTP(rr, req)
++
++	if rr.Code != http.StatusNoContent {
++		t.Fatalf("protected status = %d, want %d", rr.Code, http.StatusNoContent)
++	}
++	if receivedUserID != 42 {
++		t.Fatalf("context user ID = %d, want 42", receivedUserID)
++	}
++}
++
++func newRouter(t *testing.T) (http.Handler, *auth.Service) {
++	t.Helper()
++	users := &memoryUsers{}
++	tokens := auth.NewTokenManager("test-signing-key", time.Hour)
++	service := auth.NewService(users, tokens)
++	return httpapi.NewRouter(service, tokens, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if _, ok := auth.UserIDFromContext(r.Context()); !ok {
++			t.Error(w, "principal missing", http.StatusInternalServerError)
++			return
++		}
++		w.WriteHeader(http.StatusNoContent)
++	})), service
++}
++
++func newJSONRequest(method, path, body string) *http.Request {
++	req := httptest.NewRequest(method, path, bytes.NewBufferString(body))
++	req.Header.Set("Content-Type", "application/json")
++	return req
++}
++
++type memoryUsers struct{ user auth.User }
++
++func (m *memoryUsers) Create(_ context.Context, email, passwordHash, displayName string) (auth.User, error) {
++	if m.user.ID != 0 {
++		return auth.User{}, auth.ErrEmailAlreadyRegistered
++	}
++	m.user = auth.User{ID: 1, Email: email, PasswordHash: passwordHash, DisplayName: displayName}
++	return m.user, nil
++}
++
++func (m *memoryUsers) FindByEmail(_ context.Context, email string) (auth.User, error) {
++	if m.user.ID == 0 || m.user.Email != email {
++		return auth.User{}, auth.ErrUserNotFound
++	}
++	return m.user, nil
++}
++
++var _ auth.UserStore = (*memoryUsers)(nil)
+diff --git a/internal/transport/httpapi/errors.go b/internal/transport/httpapi/errors.go
+new file mode 100644
+index 0000000..17ae080
+--- /dev/null
++++ b/internal/transport/httpapi/errors.go
+@@ -0,0 +1,17 @@
++package httpapi
++
++import (
++	"encoding/json"
++	"net/http"
++)
++
++type errorResponse struct {
++	Code    string `json:"code"`
++	Message string `json:"message"`
++}
++
++func writeError(w http.ResponseWriter, status int, code, message string) {
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(status)
++	_ = json.NewEncoder(w).Encode(errorResponse{Code: code, Message: message})
++}
+diff --git a/internal/transport/httpapi/router.go b/internal/transport/httpapi/router.go
+new file mode 100644
+index 0000000..e73ee29
+--- /dev/null
++++ b/internal/transport/httpapi/router.go
+@@ -0,0 +1,35 @@
++package httpapi
++
++import (
++	"net/http"
++	"strings"
++
++	"goim/internal/auth"
++)
++
++func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected http.Handler) http.Handler {
++	mux := http.NewServeMux()
++	handler := &authHandler{service: service}
++	mux.HandleFunc("POST /v1/auth/register", handler.register)
++	mux.HandleFunc("POST /v1/auth/login", handler.login)
++	if protected != nil {
++		mux.Handle("GET /v1/me", RequireUser(tokens, protected))
++	}
++	return mux
++}
++
++func RequireUser(tokens auth.TokenVerifier, next http.Handler) http.Handler {
++	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		header := r.Header.Get("Authorization")
++		if !strings.HasPrefix(header, "Bearer ") {
++			writeError(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
++			return
++		}
++		userID, err := tokens.Verify(strings.TrimPrefix(header, "Bearer "))
++		if err != nil {
++			writeError(w, http.StatusUnauthorized, "unauthenticated", "authentication required")
++			return
++		}
++		next.ServeHTTP(w, r.WithContext(auth.ContextWithUserID(r.Context(), userID)))
++	})
++}

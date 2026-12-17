@@ -1,0 +1,28 @@
+{
+  "failure": {
+    "error": "slow-client isolation not demonstrated under this workload",
+    "stage": "slow"
+  },
+  "metadata": {
+    "api": "http://127.0.0.1:18080",
+    "fixtures": "isolated database users; tokens signed with test deployment key; normal HTTP/WS/RPC paths and rate limits unchanged",
+    "gateway_receiver": "ws://127.0.0.1:18082",
+    "gateway_sender": "ws://127.0.0.1:18081",
+    "mode": "slow",
+    "started_utc": "2026-11-30T10:26:18.6159925Z"
+  },
+  "slow_receiver": {
+    "ack_latency": {
+      "p50_ms": 21.7461,
+      "p95_ms": 42.0441,
+      "p99_ms": 57.8603
+    },
+    "body_bytes": 60000,
+    "elapsed_seconds": 182.3124695,
+    "healthy_delivered": 90,
+    "messages": 90,
+    "passed": false,
+    "slow_disconnect_counter_delta": 0,
+    "slow_socket_receive_buffer_bytes": 1024
+  }
+}

@@ -1,0 +1,214 @@
+diff --git a/cmd/gateway/main.go b/cmd/gateway/main.go
+index 52c39eb..73fcb01 100644
+--- a/cmd/gateway/main.go
++++ b/cmd/gateway/main.go
+@@ -28,6 +28,7 @@ import (
+ 	"goim/internal/presence"
+ 	"goim/internal/ratelimit"
+ 	"goim/internal/repository/mysql"
++	"goim/internal/rpcsecurity"
+ )
+ 
+ func main() { run("gateway") }
+@@ -79,7 +80,11 @@ func run(service string) {
+ 	if err != nil {
+ 		log.Fatalf("listen Gateway gRPC: %v", err)
+ 	}
+-	grpcServer := grpc.NewServer()
++	rpcOptions, err := rpcsecurity.LoadEnvironment().ServerOptions("push")
++	if err != nil {
++		log.Fatalf("configure RPC security: %v", err)
++	}
++	grpcServer := grpc.NewServer(rpcOptions...)
+ 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
+ 	grpcErrors := make(chan error, 1)
+ 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+diff --git a/cmd/message/main.go b/cmd/message/main.go
+index a4a91ad..f223e33 100644
+--- a/cmd/message/main.go
++++ b/cmd/message/main.go
+@@ -20,6 +20,7 @@ import (
+ 	"goim/internal/message"
+ 	"goim/internal/observability"
+ 	"goim/internal/repository/mysql"
++	"goim/internal/rpcsecurity"
+ )
+ 
+ func main() { run("message") }
+@@ -47,7 +48,11 @@ func run(service string) {
+ 		log.Fatalf("listen Message gRPC: %v", err)
+ 	}
+ 	metrics := observability.NewMetrics()
+-	grpcServer := grpc.NewServer()
++	rpcOptions, err := rpcsecurity.LoadEnvironment().ServerOptions("gateway")
++	if err != nil {
++		log.Fatalf("configure RPC security: %v", err)
++	}
++	grpcServer := grpc.NewServer(rpcOptions...)
+ 	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
+ 	grpcErrors := make(chan error, 1)
+ 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+diff --git a/cmd/push/main.go b/cmd/push/main.go
+index 7d1c34d..59c4f1a 100644
+--- a/cmd/push/main.go
++++ b/cmd/push/main.go
+@@ -20,6 +20,7 @@ import (
+ 	"goim/internal/observability"
+ 	"goim/internal/presence"
+ 	"goim/internal/push"
++	"goim/internal/rpcsecurity"
+ 	"goim/internal/worker"
+ )
+ 
+@@ -46,8 +47,12 @@ func run(service string) {
+ 	}
+ 	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(brokers, ","), Topic: "im.message.created", GroupID: "goim-push"})
+ 	defer reader.Close()
++	rpcCredentials, err := rpcsecurity.LoadEnvironment().ClientCredentials()
++	if err != nil {
++		log.Fatalf("configure RPC security: %v", err)
++	}
+ 	metrics := observability.NewMetrics()
+-	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second, metrics))
++	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{Credentials: rpcCredentials}, 3*time.Second, metrics))
+ 	workerErrors := make(chan error, 1)
+ 	go func() { workerErrors <- consumer.Run(ctx) }()
+ 	brokerAddresses := strings.Split(brokers, ",")
+diff --git a/deploy/docker-compose.yml b/deploy/docker-compose.yml
+index ae0f48e..7a19b06 100644
+--- a/deploy/docker-compose.yml
++++ b/deploy/docker-compose.yml
+@@ -70,30 +70,39 @@ services:
+   gateway-1:
+     build: ..
+     command: ["go", "run", "./cmd/gateway", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/integration-gateway-1.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/integration-gateway-1.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-1.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-1.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_REDIS_ADDR: redis:6379
+       GOIM_JWT_SECRET: integration-only-secret
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+-    ports: ["8081:8080", "9090:9090"]
++    ports: ["8081:8080"]
+     profiles: ["integration"]
+     depends_on: [redis, message]
+   gateway-2:
+     build: ..
+     command: ["go", "run", "./cmd/gateway", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/integration-gateway-2.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/integration-gateway-2.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-2.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-2.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_REDIS_ADDR: redis:6379
+       GOIM_JWT_SECRET: integration-only-secret
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+-    ports: ["8082:8080", "9091:9090"]
++    ports: ["8082:8080"]
+     profiles: ["integration"]
+     depends_on: [redis, message]
+   message:
+     build: ..
+     command: ["go", "run", "./cmd/message", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/message.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/message.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+     profiles: ["integration"]
+     depends_on:
+@@ -102,8 +111,11 @@ services:
+   push:
+     build: ..
+     command: ["go", "run", "./cmd/push", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/push.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/push.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_REDIS_ADDR: redis:6379
+       GOIM_KAFKA_BROKERS: kafka:19092
+     profiles: ["integration"]
+@@ -119,3 +131,4 @@ services:
+     depends_on:
+       migrate:
+         condition: service_completed_successfully
++
+diff --git a/internal/message/client.go b/internal/message/client.go
+index 868776b..dfe3359 100644
+--- a/internal/message/client.go
++++ b/internal/message/client.go
+@@ -2,15 +2,22 @@ package message
+ 
+ import (
+ 	"context"
+-
+ 	imv1 "goim/api/proto/im/v1"
++	"goim/internal/rpcsecurity"
+ 	"google.golang.org/grpc"
+-	"google.golang.org/grpc/credentials/insecure"
+ )
+ 
+-// DialMessageService connects a Gateway to the Message unary service.
+-func DialMessageService(ctx context.Context, address string) (*grpc.ClientConn, imv1.MessageServiceClient, error) {
+-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
++// DialMessageService uses environment-configured mTLS. Explicit options allow
++// callers such as isolated tests to supply their own transport configuration.
++func DialMessageService(ctx context.Context, address string, options ...grpc.DialOption) (*grpc.ClientConn, imv1.MessageServiceClient, error) {
++	if len(options) == 0 {
++		cred, err := rpcsecurity.LoadEnvironment().ClientCredentials()
++		if err != nil {
++			return nil, nil, err
++		}
++		options = []grpc.DialOption{grpc.WithTransportCredentials(cred)}
++	}
++	connection, err := grpc.NewClient(address, options...)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+diff --git a/internal/push/service.go b/internal/push/service.go
+index f3d4e05..a482448 100644
+--- a/internal/push/service.go
++++ b/internal/push/service.go
+@@ -9,8 +9,9 @@ import (
+ 
+ 	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/observability"
++	"goim/internal/rpcsecurity"
+ 	"google.golang.org/grpc"
+-	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/credentials"
+ )
+ 
+ type MessageCreated struct {
+@@ -27,10 +28,20 @@ type Routes interface {
+ type Dialer interface {
+ 	Deliver(context.Context, string, uint64, *imv1.DeliverMessageRequest) error
+ }
+-type GRPCDialer struct{}
++type GRPCDialer struct {
++	Credentials credentials.TransportCredentials
++}
+ 
+-func (GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request *imv1.DeliverMessageRequest) error {
+-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
++func (d GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request *imv1.DeliverMessageRequest) error {
++	cred := d.Credentials
++	if cred == nil {
++		var err error
++		cred, err = rpcsecurity.LoadEnvironment().ClientCredentials()
++		if err != nil {
++			return err
++		}
++	}
++	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(cred))
+ 	if err != nil {
+ 		return err
+ 	}

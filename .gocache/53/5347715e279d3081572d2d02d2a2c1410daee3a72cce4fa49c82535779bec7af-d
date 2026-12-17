@@ -1,0 +1,15 @@
+./admission.go
+./conversation.go
+./conversation_member.go
+./db.go
+./message.go
+./user.go
+./admission_test.go
+./admission_transport_test.go
+./conversation_list_test.go
+./conversation_test.go
+./message_conflict_test.go
+./message_test.go
+./outbox_send_test.go
+./read_state_test.go
+./retry_test.go

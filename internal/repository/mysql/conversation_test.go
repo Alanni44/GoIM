@@ -76,6 +76,9 @@ func openTestDatabase(t *testing.T) *sql.DB {
 
 func resetSchema(t *testing.T, db *sql.DB) {
 	t.Helper()
+	if _, err := db.Exec("DROP TABLE IF EXISTS group_invitations"); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{
 		"000003_message_id_allocations.down.sql",
 		"000001_initial.down.sql",
@@ -83,6 +86,7 @@ func resetSchema(t *testing.T, db *sql.DB) {
 		"000002_conversation_direct_key.up.sql",
 		"000003_message_id_allocations.up.sql",
 		"000004_outbox_key_order.up.sql",
+		"000005_group_admission.up.sql",
 	} {
 		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
 		if err != nil {

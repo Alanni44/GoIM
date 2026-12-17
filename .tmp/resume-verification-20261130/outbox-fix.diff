@@ -1,0 +1,27 @@
+diff --git a/internal/outbox/publisher.go b/internal/outbox/publisher.go
+index 296088e..71a7bfe 100644
+--- a/internal/outbox/publisher.go
++++ b/internal/outbox/publisher.go
+@@ -21,6 +21,8 @@ func NewKafkaProducer(writer *kafka.Writer) *KafkaProducer {
+ 	// Configure before the writer is used: each conversation key must retain
+ 	// one partition even when a topic has multiple partitions.
+ 	writer.Balancer = &kafka.Hash{}
++	// PublishOnce waits for each event, so a batch cannot accumulate here.
++	writer.BatchSize = 1
+ 	return &KafkaProducer{writer: writer}
+ }
+ func (p *KafkaProducer) Publish(ctx context.Context, record Record) error {
+diff --git a/internal/outbox/repository.go b/internal/outbox/repository.go
+index 34ffdcf..0c67e86 100644
+--- a/internal/outbox/repository.go
++++ b/internal/outbox/repository.go
+@@ -51,7 +51,8 @@ func (r *Repository) Claim(ctx context.Context, limit int) (Batch, error) {
+ 	if limit < 1 {
+ 		return nil, fmt.Errorf("outbox claim limit must be positive")
+ 	}
+-	tx, err := r.db.BeginTx(ctx, nil)
++	// Queue claims must not gap-lock insertion of new transactional events.
++	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+ 	if err != nil {
+ 		return nil, fmt.Errorf("begin outbox claim: %w", err)
+ 	}

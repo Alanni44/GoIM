@@ -1,0 +1,14 @@
+{
+  "failure": {
+    "error": "SEND returned ERROR retryable=true",
+    "stage": "load"
+  },
+  "metadata": {
+    "api": "http://127.0.0.1:18080",
+    "fixtures": "isolated database users; tokens signed with test deployment key; normal HTTP/WS/RPC paths and rate limits unchanged",
+    "gateway_receiver": "ws://127.0.0.1:18082",
+    "gateway_sender": "ws://127.0.0.1:18081",
+    "mode": "load",
+    "started_utc": "2026-11-30T10:18:13.7828164Z"
+  }
+}

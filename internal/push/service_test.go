@@ -30,7 +30,7 @@ func TestServiceDecodesPersistedOutboxPayloadIntoDeliveryRequest(t *testing.T) {
 }
 
 func TestConsumerCommitsOnlyAfterSuccessfulDelivery(t *testing.T) {
-	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}})
+	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}})
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
 	}
@@ -48,11 +48,11 @@ func TestConsumerCommitsOnlyAfterSuccessfulDelivery(t *testing.T) {
 }
 
 func TestConsumerRetriesUncommittedRecordThenResumes(t *testing.T) {
-	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}})
+	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}})
 	if err != nil {
 		t.Fatalf("marshal event: %v", err)
 	}
-	secondPayload, err := json.Marshal(MessageCreated{MessageID: 12, ConversationID: 9, RecipientIDs: []uint64{3}})
+	secondPayload, err := json.Marshal(MessageCreated{MessageID: 12, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}})
 	if err != nil {
 		t.Fatalf("marshal second event: %v", err)
 	}
@@ -99,7 +99,7 @@ func TestServiceAllowsDuplicateMessageDelivery(t *testing.T) {
 	routes := &fakeRoutes{routes: map[string]string{"3": "gateway-b"}}
 	dialer := &fakeDialer{}
 	service := NewService(routes, dialer, time.Second)
-	event := MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}}
+	event := MessageCreated{MessageID: 11, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}}
 
 	if err := service.Handle(context.Background(), event); err != nil {
 		t.Fatalf("first Handle() error = %v", err)

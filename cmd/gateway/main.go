@@ -28,6 +28,7 @@ import (
 	"goim/internal/presence"
 	"goim/internal/ratelimit"
 	"goim/internal/repository/mysql"
+	"goim/internal/rpcsecurity"
 )
 
 func main() { run("gateway") }
@@ -79,7 +80,11 @@ func run(service string) {
 	if err != nil {
 		log.Fatalf("listen Gateway gRPC: %v", err)
 	}
-	grpcServer := grpc.NewServer()
+	rpcOptions, err := rpcsecurity.LoadEnvironment().ServerOptions("push")
+	if err != nil {
+		log.Fatalf("configure RPC security: %v", err)
+	}
+	grpcServer := grpc.NewServer(rpcOptions...)
 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
 	grpcErrors := make(chan error, 1)
 	go func() { grpcErrors <- grpcServer.Serve(listener) }()

@@ -24,6 +24,9 @@ func NewMessageRepository(db *sql.DB) *MessageRepository {
 }
 
 func (r *MessageRepository) Send(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
+	if err := message.ValidateSend(senderID, clientID, conversationID, content); err != nil {
+		return message.Result{}, err
+	}
 	return retryMessageTransaction(ctx, func() (message.Result, error) {
 		return r.sendOnce(ctx, senderID, clientID, conversationID, content)
 	})
@@ -52,11 +55,20 @@ func retryMessageTransaction(ctx context.Context, send func() (message.Result, e
 }
 
 func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
-	tx, err := r.db.BeginTx(ctx, nil)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return message.Result{}, fmt.Errorf("begin message transaction: %w", err)
 	}
 	defer tx.Rollback()
+	// Admission uses this same lock, so its history boundary and this send's
+	// recipient snapshot agree even when invitation acceptance races a send.
+	var lockedID uint64
+	if err := tx.QueryRowContext(ctx, "SELECT id FROM conversations WHERE id=? FOR UPDATE", conversationID).Scan(&lockedID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return message.Result{}, conversation.ErrNotMember
+		}
+		return message.Result{}, err
+	}
 
 	var member uint64
 	err = tx.QueryRowContext(ctx, "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?", conversationID, senderID).Scan(&member)
@@ -68,8 +80,13 @@ func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clien
 	}
 
 	var existing message.Result
-	err = tx.QueryRowContext(ctx, `SELECT m.id, m.sequence FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ? FOR UPDATE`, senderID, clientID).Scan(&existing.MessageID, &existing.Sequence)
+	var existingConversation uint64
+	var existingContent, existingClientID string
+	err = tx.QueryRowContext(ctx, `SELECT m.id, m.sequence, m.conversation_id, m.content, d.client_message_id FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ? FOR UPDATE`, senderID, clientID).Scan(&existing.MessageID, &existing.Sequence, &existingConversation, &existingContent, &existingClientID)
 	if err == nil {
+		if existingConversation != conversationID || existingContent != content || existingClientID != clientID {
+			return message.Result{}, message.ErrIdempotencyConflict
+		}
 		existing.Duplicate = true
 		return existing, tx.Commit()
 	}
@@ -99,7 +116,7 @@ func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clien
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
 			_ = tx.Rollback()
-			return r.existingResult(ctx, senderID, clientID)
+			return r.existingResult(ctx, senderID, clientID, conversationID, content)
 		}
 		return message.Result{}, fmt.Errorf("insert message deduplication: %w", err)
 	}
@@ -153,11 +170,16 @@ func reserveMessageID(ctx context.Context, tx *sql.Tx) (uint64, error) {
 	return uint64(id), nil
 }
 
-func (r *MessageRepository) existingResult(ctx context.Context, senderID uint64, clientID string) (message.Result, error) {
+func (r *MessageRepository) existingResult(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
 	var result message.Result
-	err := r.db.QueryRowContext(ctx, `SELECT m.id, m.sequence FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ?`, senderID, clientID).Scan(&result.MessageID, &result.Sequence)
+	var existingConversation uint64
+	var existingContent, existingClientID string
+	err := r.db.QueryRowContext(ctx, `SELECT m.id, m.sequence, m.conversation_id, m.content, d.client_message_id FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ?`, senderID, clientID).Scan(&result.MessageID, &result.Sequence, &existingConversation, &existingContent, &existingClientID)
 	if err != nil {
 		return message.Result{}, fmt.Errorf("read raced message deduplication: %w", err)
+	}
+	if existingConversation != conversationID || existingContent != content || existingClientID != clientID {
+		return message.Result{}, message.ErrIdempotencyConflict
 	}
 	result.Duplicate = true
 	return result, nil

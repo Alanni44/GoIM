@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#182726">
+  <title>GoIM · 让对话自然发生</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main id="auth-view" class="auth-layout">
+    <section class="auth-story">
+      <div class="brand"><span class="brand-mark">G<span>·</span></span><span>GoIM</span></div>
+      <div class="story-copy"><p class="eyebrow light">A SPACE FOR CONVERSATION</p><h1>好对话，<br>从这里开始<span>。</span></h1><p>给每一次连接一个安静的空间。<br>无论是并肩工作，还是分享日常。</p></div>
+      <div class="story-bottom"><span class="story-line"></span><span>保持联系，保持靠近</span></div>
+      <div class="story-orbit orbit-one"></div><div class="story-orbit orbit-two"></div><div class="story-orbit orbit-three"></div>
+    </section>
+    <section class="auth-panel">
+      <div class="auth-content">
+        <p class="eyebrow">WELCOME TO GOIM</p><h2 id="auth-title">欢迎回来</h2><p class="muted" id="auth-description">登录账号，继续你的对话。</p>
+        <form id="auth-form" class="auth-form">
+          <label id="name-field" hidden>昵称<input name="display_name" autocomplete="nickname" placeholder="怎么称呼你"></label>
+          <label>邮箱<input name="email" type="email" autocomplete="email" placeholder="name@example.com" required></label>
+          <label>密码<input name="password" type="password" autocomplete="current-password" placeholder="输入密码" required></label>
+          <p id="auth-error" class="form-error" role="alert"></p>
+          <button class="primary wide" type="submit" id="auth-submit">登录</button>
+        </form>
+        <p class="switch-auth"><span id="auth-switch-label">还没有账号？</span> <button class="text-button" type="button" id="auth-switch">创建账号</button></p>
+      </div>
+      <p class="auth-foot">简单连接，认真对话。 <span>© GoIM</span></p>
+    </section>
+  </main>
+  <main id="app-view" class="workspace" hidden>
+    <aside class="sidebar" aria-label="会话侧栏">
+      <div class="side-top"><div class="brand dark"><span class="brand-mark">G<span>·</span></span><span>GoIM</span></div><button class="icon-button" id="new-conversation" title="新建会话" aria-label="新建会话">＋</button></div>
+      <div class="side-heading"><div><p class="eyebrow">YOUR SPACE</p><h1>消息<span class="heading-dot">.</span></h1></div><button class="icon-button refresh" id="refresh-list" title="刷新会话" aria-label="刷新会话">↻</button></div>
+      <label class="search"><span aria-hidden="true">⌕</span><input id="search" placeholder="搜索会话" aria-label="搜索会话"></label>
+      <div class="section-label"><span>会话</span><span id="conversation-count">0</span></div>
+      <div id="conversation-list" class="conversation-list"></div>
+      <div class="sidebar-bottom"><button id="invitations-button" class="invitations-button"><span class="invite-icon">✉</span><span>群组邀请</span><span id="invitation-count" class="badge" hidden></span><span class="chevron">›</span></button><div class="profile"><div class="avatar self-avatar">我</div><div class="profile-info"><strong>我的账号</strong><span id="my-id"></span></div><button id="logout" class="icon-button" title="退出登录" aria-label="退出登录">↪</button></div></div>
+    </aside>
+    <section class="chat-area" id="chat-area">
+      <div id="empty-chat" class="empty-chat"><div class="empty-art"><span>✳</span><span class="art-bubble">···</span></div><p class="eyebrow">YOUR CONVERSATIONS LIVE HERE</p><h2>每段对话，都值得开始</h2><p>选择一个会话，或创建一段新的连接。</p><button class="primary" id="empty-new">新建会话</button></div>
+      <div id="active-chat" class="active-chat" hidden>
+        <header class="chat-header"><button class="icon-button mobile-back" id="back" aria-label="返回会话列表">‹</button><div class="avatar header-avatar" id="chat-avatar"></div><div class="chat-title"><h2 id="chat-name"></h2><p id="chat-subtitle"></p></div><div class="connection"><span id="connection-dot" class="connection-dot"></span><span id="connection-label">连接中</span></div><button class="subtle-button" id="add-member" hidden>添加成员</button></header>
+        <div id="message-scroll" class="message-scroll" aria-live="polite"><div id="messages" class="messages"></div></div>
+        <div class="composer-wrap"><form id="message-form" class="composer"><textarea id="message-input" rows="1" maxlength="65535" placeholder="写下你的消息…" aria-label="消息内容"></textarea><div class="composer-bottom"><span>Enter 发送 · Shift + Enter 换行</span><button class="send-button" id="send-button" type="submit">发送 <span>↑</span></button></div></form><div class="composer-caption">在这里，保持真实的连接。</div></div>
+      </div>
+    </section>
+  </main>
+  <dialog id="create-dialog"><form id="create-form" class="dialog-content"><div class="dialog-top"><div><p class="eyebrow">START A CONVERSATION</p><h2>新建会话</h2></div><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div><div class="segmented"><button type="button" class="selected" data-kind="direct">单聊</button><button type="button" data-kind="group">群聊</button></div><label id="create-label">对方用户 ID<input id="create-ids" inputmode="numeric" placeholder="输入用户 ID" required></label><p id="create-hint" class="field-hint">输入对方的用户 ID 开始对话。</p><p id="create-error" class="form-error" role="alert"></p><button class="primary wide" type="submit">创建会话</button></form></dialog>
+  <dialog id="invite-dialog"><div class="dialog-content"><div class="dialog-top"><div><p class="eyebrow">INVITATIONS</p><h2>群组邀请</h2></div><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div><div id="invitations-list"></div></div></dialog>
+  <dialog id="member-dialog"><form id="member-form" class="dialog-content"><div class="dialog-top"><div><p class="eyebrow">GROUP MEMBERS</p><h2>添加群成员</h2></div><button type="button" class="icon-button close-dialog" aria-label="关闭">×</button></div><label>用户 ID<input id="member-id" inputmode="numeric" placeholder="输入用户 ID" required></label><p class="field-hint">群管理员可以添加成员；较大的群组需要对方接受邀请。</p><p id="member-error" class="form-error" role="alert"></p><button type="submit" class="primary wide">添加成员</button></form></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

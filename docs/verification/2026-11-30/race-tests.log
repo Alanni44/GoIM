@@ -1,0 +1,3 @@
+ok  	goim/internal/outbox	2.039s
+ok  	goim/internal/repository/mysql	20.325s
+ok  	goim/scripts/verify	1.157s

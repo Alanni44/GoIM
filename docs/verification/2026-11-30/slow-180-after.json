@@ -1,0 +1,26 @@
+{
+  "metadata": {
+    "api": "http://127.0.0.1:18080",
+    "fixtures": "isolated database users; tokens signed with test deployment key; normal HTTP/WS/RPC paths and rate limits unchanged",
+    "gateway_receiver": "ws://127.0.0.1:18082",
+    "gateway_sender": "ws://127.0.0.1:18081",
+    "mode": "slow",
+    "started_utc": "2026-11-30T10:30:06.6311309Z"
+  },
+  "slow_receiver": {
+    "ack_latency": {
+      "p50_ms": 19.4074,
+      "p95_ms": 29.3135,
+      "p99_ms": 65.8306
+    },
+    "body_bytes": 60000,
+    "burst_messages": 90,
+    "burst_window_seconds": 61,
+    "elapsed_seconds": 81.8660424,
+    "healthy_delivered": 180,
+    "messages": 180,
+    "passed": true,
+    "slow_disconnect_counter_delta": 1,
+    "slow_socket_receive_buffer_bytes": 1024
+  }
+}

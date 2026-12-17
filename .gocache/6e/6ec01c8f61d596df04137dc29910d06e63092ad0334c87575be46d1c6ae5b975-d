@@ -1,0 +1,4 @@
+./publisher.go
+./repository.go
+./hardening_test.go
+./publisher_test.go

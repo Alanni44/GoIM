@@ -13,6 +13,13 @@ import (
 )
 
 func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.HandlerFunc, conversations ...*conversation.Service) *gin.Engine {
+	return NewRouterWithProtection(service, tokens, protected, NewProtection(&memoryAttempts{}, 16), conversations...)
+}
+
+func NewRouterWithProtection(service *auth.Service, tokens auth.TokenVerifier, protected gin.HandlerFunc, protection *Protection, conversations ...*conversation.Service) *gin.Engine {
+	if protection == nil {
+		protection = NewProtection(nil, 16)
+	}
 	engine := gin.New()
 	engine.HandleMethodNotAllowed = true
 	engine.RedirectTrailingSlash = false
@@ -23,9 +30,9 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	engine.Use(serveMuxPathNormalization)
 	v1 := engine.Group("/v1")
 	if service != nil {
-		handler := &authHandler{service: service}
-		v1.POST("/auth/register", handler.register)
-		v1.POST("/auth/login", handler.login)
+		handler := &authHandler{service: service, protection: protection}
+		v1.POST("/auth/register", protection.authSource("register"), handler.register)
+		v1.POST("/auth/login", protection.authSource("login"), handler.login)
 	}
 	if protected != nil {
 		v1.GET("/me", RequireUser(tokens), protected)
@@ -34,13 +41,16 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
 	if len(conversations) > 0 && conversations[0] != nil {
 		conversationHandler := &conversationHandler{service: conversations[0]}
 		groupHandler := &groupHandler{service: conversations[0]}
+		v1.GET("/conversations", RequireUser(tokens), conversationHandler.listConversations)
 		v1.POST("/conversations/direct", RequireUser(tokens), conversationHandler.createDirect)
 		v1.PUT("/conversations/:id/read", RequireUser(tokens), conversationHandler.markRead)
 		v1.GET("/conversations/:id/read-state", RequireUser(tokens), conversationHandler.getReadState)
 		v1.GET("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
 		v1.HEAD("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
-		v1.POST("/groups", RequireUser(tokens), groupHandler.create)
-		v1.POST("/groups/:id/members", RequireUser(tokens), groupHandler.addMember)
+		v1.POST("/groups", RequireUser(tokens), protection.groupMutation, groupHandler.create)
+		v1.POST("/groups/:id/members", RequireUser(tokens), protection.groupMutation, groupHandler.addMember)
+		v1.GET("/group-invitations", RequireUser(tokens), groupHandler.listInvitations)
+		v1.PUT("/group-invitations/:id", RequireUser(tokens), protection.groupMutation, groupHandler.respondInvitation)
 	}
 	return engine
 }

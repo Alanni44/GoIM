@@ -1,0 +1,33 @@
+{
+  "load": {
+    "ack_count": 20,
+    "ack_latency": {
+      "p50_ms": 27.2468,
+      "p95_ms": 27.7869,
+      "p99_ms": 27.7869
+    },
+    "body_bytes": 256,
+    "connections": 40,
+    "delivery_latency": {
+      "p50_ms": 10225.7045,
+      "p95_ms": 19261.3183,
+      "p99_ms": 20264.2745
+    },
+    "duplicates": 0,
+    "end_to_end_elapsed_seconds": 20.2642745,
+    "messages": 20,
+    "pairs": 20,
+    "passed": true,
+    "per_sender_interval_seconds": 5,
+    "send_elapsed_seconds": 0.0277869,
+    "unique_delivered": 20
+  },
+  "metadata": {
+    "api": "http://127.0.0.1:18080",
+    "fixtures": "isolated database users; tokens signed with test deployment key; normal HTTP/WS/RPC paths and rate limits unchanged",
+    "gateway_receiver": "ws://127.0.0.1:18082",
+    "gateway_sender": "ws://127.0.0.1:18081",
+    "mode": "load",
+    "started_utc": "2026-11-30T10:17:34.4377647Z"
+  }
+}

@@ -1,0 +1,27 @@
+?   	goim/api/proto/im/v1	[no test files]
+ok  	goim/cmd/api	5.946s
+?   	goim/cmd/gateway	[no test files]
+?   	goim/cmd/message	[no test files]
+?   	goim/cmd/outbox	[no test files]
+?   	goim/cmd/push	[no test files]
+ok  	goim/cmd/web	5.890s
+ok  	goim/deploy	4.944s
+ok  	goim/internal/auth	0.663s
+ok  	goim/internal/config	4.816s
+ok  	goim/internal/conversation	4.824s
+ok  	goim/internal/gateway	13.497s
+ok  	goim/internal/health	13.605s
+ok  	goim/internal/message	17.013s
+ok  	goim/internal/observability	11.409s
+ok  	goim/internal/outbox	11.435s
+ok  	goim/internal/presence	8.817s
+ok  	goim/internal/push	10.483s
+ok  	goim/internal/ratelimit	11.350s
+ok  	goim/internal/repository/mysql	32.508s
+ok  	goim/internal/rpcsecurity	15.591s
+ok  	goim/internal/transport/httpapi	17.421s
+ok  	goim/internal/transport/ws	13.687s
+ok  	goim/internal/worker	13.626s
+ok  	goim/scripts	20.118s
+ok  	goim/scripts/gen-rpc-certs	12.861s
+ok  	goim/scripts/verify	4.157s

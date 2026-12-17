@@ -344,3 +344,10 @@ func deliverEventually(manager *Manager, userID uint64, frame transportws.Messag
 		}
 	}
 }
+func (r *syncConversationRepository) MemberHistoryBoundary(context.Context, uint64, uint64) (uint64, error) {
+	return 0, nil
+}
+
+func (r *syncConversationRepository) ListUserConversations(context.Context, uint64) ([]conversation.Summary, error) {
+	return nil, nil
+}

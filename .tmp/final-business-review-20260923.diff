@@ -1,0 +1,1341 @@
+diff --git a/README.md b/README.md
+index 3e03489..89495c2 100644
+--- a/README.md
++++ b/README.md
+@@ -44,15 +44,28 @@ The profile runs migrations in order and wires the API's auth and conversation
+ services to MySQL, including login and history. Gateway SYNC streams up to 100
+ authorized messages after the requested sequence. Use a fresh disposable Compose
+ database for first startup: the migration job is not an idempotent migration runner.
+-Kafka advertises `kafka:19092` internally and `localhost:9092` to host clients;
+-gateway gRPC host ports are 9090/9091, avoiding Kafka's host port.
++Kafka advertises `kafka:19092` internally and `localhost:9092` to host clients.
++Gateway gRPC ports are private and require mutual TLS. The integration profile
++initializes both the message and dead-letter Kafka topics before starting workers.
+ 
+ When those prerequisites are available, start the profile explicitly:
+ 
+ ```powershell
++$env:GOIM_RPC_CERT_DIR = Join-Path $env:TEMP ('goim-rpc-' + [guid]::NewGuid().ToString('N'))
++go run ./scripts/gen-rpc-certs -out $env:GOIM_RPC_CERT_DIR
+ docker compose -f deploy/docker-compose.yml --profile integration up --build
+ ```
+ 
+ Then set `GOIM_API_URL`, `GOIM_GATEWAY_1_WS`, and `GOIM_GATEWAY_2_WS`, and run
+ `make test-integration`. This document makes no claim that the external Docker
+ demonstration has been run or succeeded.
++
++Existing installations must apply `migrations/000005_group_admission.up.sql`
++once before deploying the updated API/Gateway code. Do not replay the initial
++migrations against an existing database. Migration 000005 preserves existing
++members' history access and applies post-join visibility to new admissions.
++The 101st group member onward requires invitation acceptance. The API now uses
++Redis for authentication/group mutation limits; internal service credentials
++are mandatory. See [protocol](docs/protocol.md),
++[RPC security](docs/rpc-security.md), and [push recovery](docs/push-recovery.md)
++for request formats, limits and setup.
+diff --git a/cmd/api/main.go b/cmd/api/main.go
+index 898921c..7282535 100644
+--- a/cmd/api/main.go
++++ b/cmd/api/main.go
+@@ -3,6 +3,7 @@ package main
+ import (
+ 	"context"
+ 	"flag"
++	"github.com/redis/go-redis/v9"
+ 	"log"
+ 	"net/http"
+ 	"os"
+@@ -56,9 +57,17 @@ func run(service string) {
+ 	tokens := auth.NewTokenManager(jwtSecret, 24*time.Hour)
+ 	authService := auth.NewService(mysql.NewUserRepository(db), tokens)
+ 	conversationService := conversation.NewService(mysql.NewConversationMemberRepository(db))
+-	router := httpapi.NewRouter(authService, tokens, nil, conversationService)
++	redisAddress := os.Getenv("GOIM_REDIS_ADDR")
++	if redisAddress == "" {
++		redisAddress = "127.0.0.1:6379"
++	}
++	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
++	defer redisClient.Close()
++	protection := httpapi.NewProtection(httpapi.RedisAttemptStore{Client: redisClient}, 16)
++	router := httpapi.NewRouterWithProtection(authService, tokens, nil, protection, conversationService)
+ 	observability.RegisterRoutes(router, observability.NewMetrics(), observability.NewHealthWithProbes(
+ 		observability.Bounded(time.Second, func(ctx context.Context) error { return db.PingContext(ctx) }),
++		observability.Bounded(time.Second, func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }),
+ 	))
+ 	server := newHTTPServer(c.HTTPAddr, router)
+ 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+diff --git a/cmd/gateway/main.go b/cmd/gateway/main.go
+index 52c39eb..73fcb01 100644
+--- a/cmd/gateway/main.go
++++ b/cmd/gateway/main.go
+@@ -28,6 +28,7 @@ import (
+ 	"goim/internal/presence"
+ 	"goim/internal/ratelimit"
+ 	"goim/internal/repository/mysql"
++	"goim/internal/rpcsecurity"
+ )
+ 
+ func main() { run("gateway") }
+@@ -79,7 +80,11 @@ func run(service string) {
+ 	if err != nil {
+ 		log.Fatalf("listen Gateway gRPC: %v", err)
+ 	}
+-	grpcServer := grpc.NewServer()
++	rpcOptions, err := rpcsecurity.LoadEnvironment().ServerOptions("push")
++	if err != nil {
++		log.Fatalf("configure RPC security: %v", err)
++	}
++	grpcServer := grpc.NewServer(rpcOptions...)
+ 	imv1.RegisterGatewayDeliveryServer(grpcServer, gateway.NewGRPCServer(manager))
+ 	grpcErrors := make(chan error, 1)
+ 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+diff --git a/cmd/message/main.go b/cmd/message/main.go
+index a4a91ad..f223e33 100644
+--- a/cmd/message/main.go
++++ b/cmd/message/main.go
+@@ -20,6 +20,7 @@ import (
+ 	"goim/internal/message"
+ 	"goim/internal/observability"
+ 	"goim/internal/repository/mysql"
++	"goim/internal/rpcsecurity"
+ )
+ 
+ func main() { run("message") }
+@@ -47,7 +48,11 @@ func run(service string) {
+ 		log.Fatalf("listen Message gRPC: %v", err)
+ 	}
+ 	metrics := observability.NewMetrics()
+-	grpcServer := grpc.NewServer()
++	rpcOptions, err := rpcsecurity.LoadEnvironment().ServerOptions("gateway")
++	if err != nil {
++		log.Fatalf("configure RPC security: %v", err)
++	}
++	grpcServer := grpc.NewServer(rpcOptions...)
+ 	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db), metrics)))
+ 	grpcErrors := make(chan error, 1)
+ 	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+diff --git a/cmd/push/main.go b/cmd/push/main.go
+index 7d1c34d..ed577e4 100644
+--- a/cmd/push/main.go
++++ b/cmd/push/main.go
+@@ -20,6 +20,7 @@ import (
+ 	"goim/internal/observability"
+ 	"goim/internal/presence"
+ 	"goim/internal/push"
++	"goim/internal/rpcsecurity"
+ 	"goim/internal/worker"
+ )
+ 
+@@ -46,8 +47,22 @@ func run(service string) {
+ 	}
+ 	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(brokers, ","), Topic: "im.message.created", GroupID: "goim-push"})
+ 	defer reader.Close()
++	rpcCredentials, err := rpcsecurity.LoadEnvironment().ClientCredentials()
++	if err != nil {
++		log.Fatalf("configure RPC security: %v", err)
++	}
++	dlqTopic := os.Getenv("GOIM_PUSH_DLQ_TOPIC")
++	if dlqTopic == "" {
++		dlqTopic = "im.message.created.dlq"
++	}
++	dlqWriter := &kafka.Writer{
++		Addr: kafka.TCP(strings.Split(brokers, ",")...), Topic: dlqTopic,
++		RequiredAcks: kafka.RequireAll, Async: false,
++		WriteTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second,
++	}
++	defer dlqWriter.Close()
+ 	metrics := observability.NewMetrics()
+-	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second, metrics))
++	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{Credentials: rpcCredentials}, 3*time.Second, metrics), push.NewKafkaDeadLetterSink(dlqWriter))
+ 	workerErrors := make(chan error, 1)
+ 	go func() { workerErrors <- consumer.Run(ctx) }()
+ 	brokerAddresses := strings.Split(brokers, ",")
+diff --git a/deploy/compose_test.go b/deploy/compose_test.go
+index 83c8e54..2b143ca 100644
+--- a/deploy/compose_test.go
++++ b/deploy/compose_test.go
+@@ -39,3 +39,38 @@ func TestIntegrationComposePortsAndKafkaListeners(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestRPCTransportIsPrivateAndConfigured(t *testing.T) {
++	data, err := os.ReadFile("docker-compose.yml")
++	if err != nil {
++		t.Fatal(err)
++	}
++	var cfg struct {
++		Services map[string]struct {
++			Ports       []string
++			Environment map[string]string
++			Volumes     []string
++		}
++	}
++	if err := yaml.Unmarshal(data, &cfg); err != nil {
++		t.Fatal(err)
++	}
++	for _, name := range []string{"message", "gateway-1", "gateway-2", "push"} {
++		svc := cfg.Services[name]
++		for _, variable := range []string{"GOIM_RPC_CA_FILE", "GOIM_RPC_CERT_FILE", "GOIM_RPC_KEY_FILE"} {
++			if svc.Environment[variable] == "" {
++				t.Errorf("%s missing %s", name, variable)
++			}
++		}
++		for _, port := range svc.Ports {
++			parts := strings.Split(port, ":")
++			target := parts[len(parts)-1]
++			if target == "9090" || target == "9091" {
++				t.Errorf("%s exposes internal RPC %s", name, port)
++			}
++		}
++		if !strings.Contains(strings.Join(svc.Volumes, " "), "GOIM_RPC_CERT_DIR") {
++			t.Errorf("%s missing RPC certificate mount", name)
++		}
++	}
++}
+diff --git a/deploy/docker-compose.yml b/deploy/docker-compose.yml
+index ae0f48e..ebebd7a 100644
+--- a/deploy/docker-compose.yml
++++ b/deploy/docker-compose.yml
+@@ -38,6 +38,23 @@ services:
+       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+     ports:
+       - "9092:9092"
++    healthcheck:
++      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --list >/dev/null 2>&1"]
++      interval: 5s
++      timeout: 5s
++      retries: 30
++  kafka-init:
++    image: apache/kafka:3.9.0
++    profiles: ["integration"]
++    command:
++      - /bin/sh
++      - -ec
++      - >-
++        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic im.message.created --partitions 3 --replication-factor 1 &&
++        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:19092 --create --if-not-exists --topic im.message.created.dlq --partitions 3 --replication-factor 1
++    depends_on:
++      kafka:
++        condition: service_healthy
+   migrate:
+     image: mysql:8.4
+     profiles: ["integration"]
+@@ -51,7 +68,8 @@ services:
+         mysql -h mysql -u goim goim < /migrations/000001_initial.up.sql &&
+         mysql -h mysql -u goim goim < /migrations/000002_conversation_direct_key.up.sql &&
+         mysql -h mysql -u goim goim < /migrations/000003_message_id_allocations.up.sql &&
+-        mysql -h mysql -u goim goim < /migrations/000004_outbox_key_order.up.sql
++        mysql -h mysql -u goim goim < /migrations/000004_outbox_key_order.up.sql &&
++        mysql -h mysql -u goim goim < /migrations/000005_group_admission.up.sql
+     depends_on:
+       mysql:
+         condition: service_healthy
+@@ -60,6 +78,7 @@ services:
+     command: ["go", "run", "./cmd/api", "-config", "/app/config.yaml"]
+     volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
+     environment:
++      GOIM_REDIS_ADDR: redis:6379
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+       GOIM_JWT_SECRET: integration-only-secret
+     ports: ["8080:8080"]
+@@ -67,33 +86,44 @@ services:
+     depends_on:
+       migrate:
+         condition: service_completed_successfully
++      redis:
++        condition: service_healthy
+   gateway-1:
+     build: ..
+     command: ["go", "run", "./cmd/gateway", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/integration-gateway-1.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/integration-gateway-1.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-1.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-1.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_REDIS_ADDR: redis:6379
+       GOIM_JWT_SECRET: integration-only-secret
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+-    ports: ["8081:8080", "9090:9090"]
++    ports: ["8081:8080"]
+     profiles: ["integration"]
+     depends_on: [redis, message]
+   gateway-2:
+     build: ..
+     command: ["go", "run", "./cmd/gateway", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/integration-gateway-2.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/integration-gateway-2.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-2.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/gateway-2.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_REDIS_ADDR: redis:6379
+       GOIM_JWT_SECRET: integration-only-secret
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+-    ports: ["8082:8080", "9091:9090"]
++    ports: ["8082:8080"]
+     profiles: ["integration"]
+     depends_on: [redis, message]
+   message:
+     build: ..
+     command: ["go", "run", "./cmd/message", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/message.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/message.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_MYSQL_DSN: goim:goim@tcp(mysql:3306)/goim?parseTime=true
+     profiles: ["integration"]
+     depends_on:
+@@ -102,12 +132,19 @@ services:
+   push:
+     build: ..
+     command: ["go", "run", "./cmd/push", "-config", "/app/config.yaml"]
+-    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro"]
++    volumes: ["../configs/config.example.yaml:/app/config.yaml:ro", "${GOIM_RPC_CERT_DIR:?Generate RPC certificates and set GOIM_RPC_CERT_DIR}/ca.pem:/rpc/ca.pem:ro", "${GOIM_RPC_CERT_DIR}/push.pem:/rpc/service.pem:ro", "${GOIM_RPC_CERT_DIR}/push.key:/rpc/service.key:ro"]
+     environment:
++      GOIM_RPC_CA_FILE: /rpc/ca.pem
++      GOIM_RPC_CERT_FILE: /rpc/service.pem
++      GOIM_RPC_KEY_FILE: /rpc/service.key
+       GOIM_REDIS_ADDR: redis:6379
+       GOIM_KAFKA_BROKERS: kafka:19092
+     profiles: ["integration"]
+-    depends_on: [redis, kafka]
++    depends_on:
++      redis:
++        condition: service_healthy
++      kafka-init:
++        condition: service_completed_successfully
+   outbox:
+     build: ..
+     command: ["go", "run", "./cmd/outbox", "-config", "/app/config.yaml"]
+@@ -119,3 +156,6 @@ services:
+     depends_on:
+       migrate:
+         condition: service_completed_successfully
++      kafka-init:
++        condition: service_completed_successfully
++
+diff --git a/docs/protocol.md b/docs/protocol.md
+index 82411b5..d1685d6 100644
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -19,7 +19,9 @@ seconds.
+ | `POST /v1/conversations/direct` | `peer_id` | 201 `{conversation:{id,type}}` |
+ | `GET /v1/conversations/{id}/messages?after_sequence=&limit=` | `id` path; optional sequence and limit (max 100) | 200 `{messages:[{id,conversation_id,sequence,sender_id,content}]}` |
+ | `POST /v1/groups` | `member_ids` | 201 `{conversation:{id,type}}` |
+-| `POST /v1/groups/{id}/members` | `user_id` | 204 |
++| `POST /v1/groups/{id}/members` | `user_id` | 204 if joined/already a member; 202 `{joined:false,invitation:{id,conversation_id,inviter_id,invitee_id,status,created_at}}` if consent is required |
++| `GET /v1/group-invitations?after_id=&limit=` | bearer token, optional cursor/limit (max 100) | 200 `{invitations:[...]}` containing only the caller's pending invitations |
++| `PUT /v1/group-invitations/{id}` | `{"accept":true}` to accept, `{"accept":false}` to decline | 200 invitation with `ACCEPTED` or `DECLINED` status |
+ | `PUT /v1/conversations/{id}/read` | `id` path; JSON `{"sequence":10}`, where `sequence` is the last message Sequence actually shown to the user | 200 `{conversation_id,last_read_sequence}` |
+ | `GET /v1/conversations/{id}/read-state` | `id` path | 200 `{conversation_id,max_sequence,members:[{user_id,last_read_sequence}]}` |
+ 
+@@ -34,6 +36,53 @@ receipt rows, or exact read timestamps.
+ `cmd/api` wires the auth and conversation services to MySQL and exposes this
+ HTTP contract in the integration Compose profile.
+ 
++### Group admission and history
++
++Adding a member requires a current group administrator. The first 100 actual
++members, including the owner, may be added directly. Admission of the 101st
++member and every later member requires that person's acceptance. Pending
++invitations never count as membership and cannot read, send, or receive group
++messages. Large group creation immediately admits the owner and first 99 distinct
++requested users; the rest receive pending invitations. The group and its pending
++invitations together are capped at 1000, and creation accepts at most 999 input
++IDs. Group mutation bodies are capped at 32 KiB, reject unknown fields and
++trailing JSON, and return 413 on overflow.
++
++Only the invitee may respond; other users receive 404. Repeating the same pending
++invitation returns its existing ID. Repeating the same accept/decline is safe;
++changing an already resolved decision returns 409. Reinviting after a decline
++creates a new ID so an old acceptance request cannot accept the new invitation.
++Acceptance rechecks capacity and inviter authority inside the admission transaction.
++
++Actual joining records the conversation's current message sequence. Both HTTP
++history and WebSocket SYNC return only messages strictly after that boundary,
++even if `after_sequence=0` is requested. Pending time does not count as membership:
++accepting later starts visibility at acceptance. The read cursor starts at this
++boundary to exclude inaccessible messages from unread counts. Admission and
++sending lock the same conversation row, keeping history visibility consistent
++with the outbox recipient snapshot. Existing members retain their prior history
++visibility when migration 000005 is applied; the rule applies to new admissions.
++
++### Request protection
++
++Production API processes require Redis (`GOIM_REDIS_ADDR`, default
++`127.0.0.1:6379`) for shared limits. Redis/identity lookup failures return 503;
++exhausted limits return 429 with `Retry-After`.
++
++| Action | Source limit | Account/actor limit |
++| --- | --- | --- |
++| Login | 60 attempts/minute | 10 attempts/minute |
++| Register | 10 attempts/hour | 3 attempts/hour |
++| Create group, invite, respond | — | 30 combined requests/minute |
++
++Source identity uses the TCP peer address, ignoring untrusted forwarded headers.
++A reverse proxy therefore shares a source budget unless a separately reviewed
++trusted-proxy policy is introduced. Existing account limits use the database's
++resolved user ID, so case/accent aliases share one budget. Unknown accounts use
++trimmed, lowercased email keys. Each API process allows at most 16 simultaneous
++password operations; overload also returns 429. Local `NewRouter` tests use a
++bounded in-memory limiter; `cmd/api` always wires the shared Redis store.
++
+ ## WebSocket
+ 
+ The gateway accepts an upgrade with the same bearer header. Client frames reject
+@@ -42,7 +91,7 @@ unknown fields and have these JSON fields: `type`, `client_message_id`,
+ 
+ | Type | Required fields | Result |
+ | --- | --- | --- |
+-| `SEND` | `client_message_id`, nonzero `conversation_id`, nonblank `content` | Persists through MessageService; emits `ACK` or retryable `ERROR`. |
++| `SEND` | `client_message_id`, nonzero `conversation_id`, nonblank `content` | Persists through MessageService; emits `ACK` or `ERROR` with retryability. |
+ | `PING` | none | emits `PONG`. |
+ | `SYNC` | nonzero `conversation_id`; `after_sequence` optional | Streams each authorized historical message with `sequence > after_sequence` as an ascending `MESSAGE` frame. A non-member receives a non-retryable `ERROR`. |
+ 
+@@ -63,6 +112,17 @@ accepts `message_id`, `conversation_id`, `sequence`, `sender_id`, `content`, and
+ conversation, or recipient IDs and `Unavailable` when that recipient is not
+ currently connected to the addressed gateway.
+ 
++Internal RPCs require mTLS: only the Gateway certificate role may call Message,
++and only the Push role may call Gateway delivery. See
++[RPC security](rpc-security.md) for mandatory credentials and development setup.
++`client_message_id` is nonblank valid UTF-8, at most 191 bytes; content is nonblank
++valid UTF-8, at most 65535 bytes (the MySQL TEXT capacity). Invalid fields return
++gRPC `InvalidArgument`. Reusing a sender's idempotency key for a different
++conversation or content returns `AlreadyExists` without persisting a new message.
++Gateway marks authorization, argument and idempotency conflicts non-retryable;
++transient RPC failures remain retryable. WebSocket validation rejects oversized
++or invalid fields before invoking RPC.
++
+ ## Guarantees and limits
+ 
+ Messages receive a per-conversation sequence when persisted. The Message service
+@@ -77,8 +137,8 @@ history response. Clients should page with `after_sequence` and deduplicate by
+ `message_id` when reconnecting.
+ 
+ The gateway bounds the complete incoming JSON message before decoding (by default
+-397312 bytes, allowing escaped content plus envelope fields) and separately caps
+-decoded content at 64 KiB. Oversized wire messages close with code 1009. SYNC uses
++397306 bytes, allowing escaped content plus envelope fields) and separately caps
++decoded content at 65535 bytes. Oversized wire messages close with code 1009. SYNC uses
+ bounded queue backpressure with a three-second default request deadline; live push
+ still disconnects a saturated outbound queue. Each SYNC response contains at most
+ 100 messages. Concurrent live pushes can interleave with history, so clients must
+@@ -91,3 +151,9 @@ Presence renewal extends only a route still owned by the current gateway and
+ never takes ownership back from a newer gateway. A missing, replaced, or failed
+ renewal closes that gateway's affected sockets with code 1001 and reconnect
+ guidance. Reconnection registers a fresh route; clients should then SYNC history.
++
++Push retries failed recipients up to three times and archives malformed or
++exhausted events durably before committing the original offset. Archive and
++commit failures retry without repeating successful delivery in the current
++processing cycle. See [push recovery](push-recovery.md) for DLQ configuration,
++replay and failure behavior.
+diff --git a/internal/auth/service.go b/internal/auth/service.go
+index a270e56..63a7f58 100644
+--- a/internal/auth/service.go
++++ b/internal/auth/service.go
+@@ -3,6 +3,7 @@ package auth
+ import (
+ 	"context"
+ 	"errors"
++	"strconv"
+ 	"strings"
+ )
+ 
+@@ -36,6 +37,20 @@ func NewService(users UserStore, tokens *TokenManager) *Service {
+ 	return newService(users, tokens, bcryptPasswordComparer{})
+ }
+ 
++// AttemptIdentity resolves aliases using the same database comparison as login.
++// Using the durable ID prevents case/accent-insensitive SQL collation from
++// allowing one account to receive separate brute-force budgets.
++func (s *Service) AttemptIdentity(ctx context.Context, email string) (string, error) {
++	user, err := s.users.FindByEmail(ctx, strings.TrimSpace(email))
++	if errors.Is(err, ErrUserNotFound) {
++		return "email:" + strings.ToLower(strings.TrimSpace(email)), nil
++	}
++	if err != nil {
++		return "", err
++	}
++	return "user:" + strconv.FormatUint(user.ID, 10), nil
++}
++
+ func newService(users UserStore, tokens *TokenManager, passwords passwordComparer) *Service {
+ 	return &Service{users: users, tokens: tokens, passwords: passwords}
+ }
+diff --git a/internal/conversation/service.go b/internal/conversation/service.go
+index bf2f3b4..9ea4240 100644
+--- a/internal/conversation/service.go
++++ b/internal/conversation/service.go
+@@ -68,7 +68,7 @@ type Repository interface {
+ 	CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (Conversation, error)
+ 	Conversation(ctx context.Context, conversationID uint64) (Conversation, error)
+ 	MemberRole(ctx context.Context, conversationID, userID uint64) (Role, error)
+-	AddMember(ctx context.Context, conversationID, userID uint64, role Role) error
++	MemberHistoryBoundary(ctx context.Context, conversationID, userID uint64) (uint64, error)
+ 	ListMessages(ctx context.Context, conversationID, after uint64, limit int) ([]Message, error)
+ 	UpdateLastReadSequence(ctx context.Context, conversationID, userID, sequence uint64) (uint64, error)
+ 	ReadState(ctx context.Context, conversationID uint64) (ReadState, error)
+@@ -101,30 +101,39 @@ func (s *Service) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []u
+ }
+ 
+ func (s *Service) AddMember(ctx context.Context, actorID, conversationID, userID uint64) error {
++	_, err := s.InviteMember(ctx, actorID, conversationID, userID)
++	return err
++}
++
++func (s *Service) InviteMember(ctx context.Context, actorID, conversationID, userID uint64) (Admission, error) {
+ 	if actorID == 0 || conversationID == 0 || userID == 0 {
+-		return ErrInvalidMember
++		return Admission{}, ErrInvalidMember
+ 	}
+ 	role, err := s.repository.MemberRole(ctx, conversationID, actorID)
+ 	if err != nil {
+ 		if errors.Is(err, ErrNotMember) || errors.Is(err, ErrConversationNotFound) {
+-			return ErrNotGroupAdmin
++			return Admission{}, ErrNotGroupAdmin
+ 		}
+-		return err
++		return Admission{}, err
+ 	}
+ 	if role != RoleAdmin {
+-		return ErrNotGroupAdmin
++		return Admission{}, ErrNotGroupAdmin
+ 	}
+ 	conversation, err := s.repository.Conversation(ctx, conversationID)
+ 	if err != nil {
+ 		if errors.Is(err, ErrConversationNotFound) {
+-			return ErrNotGroupAdmin
++			return Admission{}, ErrNotGroupAdmin
+ 		}
+-		return err
++		return Admission{}, err
+ 	}
+ 	if conversation.Type != TypeGroup {
+-		return ErrNotGroup
++		return Admission{}, ErrNotGroup
+ 	}
+-	return s.repository.AddMember(ctx, conversationID, userID, RoleMember)
++	r, ok := s.repository.(AdmissionRepository)
++	if !ok {
++		return Admission{}, ErrAdmissionsUnavailable
++	}
++	return r.AdmitMember(ctx, actorID, conversationID, userID)
+ }
+ 
+ func (s *Service) ListMessages(ctx context.Context, userID, conversationID, after uint64, limit int) ([]Message, error) {
+@@ -138,6 +147,13 @@ func (s *Service) ListMessages(ctx context.Context, userID, conversationID, afte
+ 		return nil, err
+ 	}
+ 	limit = historyLimit(limit)
++	boundary, err := s.repository.MemberHistoryBoundary(ctx, conversationID, userID)
++	if err != nil {
++		return nil, err
++	}
++	if after < boundary {
++		after = boundary
++	}
+ 	messages, err := s.repository.ListMessages(ctx, conversationID, after, limit)
+ 	if err != nil {
+ 		return nil, err
+@@ -207,6 +223,9 @@ func historyLimit(limit int) int {
+ }
+ 
+ func groupMembers(ownerID uint64, memberIDs []uint64) ([]uint64, error) {
++	if len(memberIDs) > MaxGroupMembers-1 {
++		return nil, ErrGroupFull
++	}
+ 	members := make([]uint64, 0, len(memberIDs))
+ 	seen := make(map[uint64]struct{}, len(memberIDs))
+ 	for _, memberID := range memberIDs {
+diff --git a/internal/conversation/service_test.go b/internal/conversation/service_test.go
+index 1866b3c..0c32c7b 100644
+--- a/internal/conversation/service_test.go
++++ b/internal/conversation/service_test.go
+@@ -314,3 +314,7 @@ func (r *memoryRepository) ReadState(_ context.Context, conversationID uint64) (
+ }
+ 
+ var _ Repository = (*memoryRepository)(nil)
++
++func (r *memoryRepository) MemberHistoryBoundary(context.Context, uint64, uint64) (uint64, error) {
++	return 0, nil
++}
+diff --git a/internal/gateway/handler.go b/internal/gateway/handler.go
+index 8ba367d..1d3b670 100644
+--- a/internal/gateway/handler.go
++++ b/internal/gateway/handler.go
+@@ -16,14 +16,17 @@ import (
+ 	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/auth"
+ 	"goim/internal/conversation"
++	"goim/internal/message"
+ 	"goim/internal/observability"
+ 	"goim/internal/presence"
+ 	transportws "goim/internal/transport/ws"
++	"google.golang.org/grpc/codes"
++	"google.golang.org/grpc/status"
+ )
+ 
+ const (
+ 	defaultOutboundCapacity = 64
+-	defaultContentLimit     = 64 * 1024
++	defaultContentLimit     = message.MaxContentBytes
+ 	defaultIdleTimeout      = 60 * time.Second
+ 	defaultMessageTimeout   = 3 * time.Second
+ 	defaultPresenceTTL      = 30 * time.Second
+@@ -306,7 +309,12 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
+ 	})
+ 	if err != nil {
+ 		h.options.Metrics.SendRejected()
+-		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
++		retryable := true
++		switch status.Code(err) {
++		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.AlreadyExists, codes.NotFound, codes.FailedPrecondition:
++			retryable = false
++		}
++		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: retryable})
+ 	}
+ 	h.options.Metrics.SendAccepted()
+ 	return connection.Enqueue(transportws.MessageFrame{
+diff --git a/internal/gateway/handler_test.go b/internal/gateway/handler_test.go
+index b775862..dae03ac 100644
+--- a/internal/gateway/handler_test.go
++++ b/internal/gateway/handler_test.go
+@@ -344,3 +344,6 @@ func deliverEventually(manager *Manager, userID uint64, frame transportws.Messag
+ 		}
+ 	}
+ }
++func (r *syncConversationRepository) MemberHistoryBoundary(context.Context, uint64, uint64) (uint64, error) {
++	return 0, nil
++}
+diff --git a/internal/message/client.go b/internal/message/client.go
+index 868776b..dfe3359 100644
+--- a/internal/message/client.go
++++ b/internal/message/client.go
+@@ -2,15 +2,22 @@ package message
+ 
+ import (
+ 	"context"
+-
+ 	imv1 "goim/api/proto/im/v1"
++	"goim/internal/rpcsecurity"
+ 	"google.golang.org/grpc"
+-	"google.golang.org/grpc/credentials/insecure"
+ )
+ 
+-// DialMessageService connects a Gateway to the Message unary service.
+-func DialMessageService(ctx context.Context, address string) (*grpc.ClientConn, imv1.MessageServiceClient, error) {
+-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
++// DialMessageService uses environment-configured mTLS. Explicit options allow
++// callers such as isolated tests to supply their own transport configuration.
++func DialMessageService(ctx context.Context, address string, options ...grpc.DialOption) (*grpc.ClientConn, imv1.MessageServiceClient, error) {
++	if len(options) == 0 {
++		cred, err := rpcsecurity.LoadEnvironment().ClientCredentials()
++		if err != nil {
++			return nil, nil, err
++		}
++		options = []grpc.DialOption{grpc.WithTransportCredentials(cred)}
++	}
++	connection, err := grpc.NewClient(address, options...)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+diff --git a/internal/message/grpc_server.go b/internal/message/grpc_server.go
+index 8b652f0..c9d9ecb 100644
+--- a/internal/message/grpc_server.go
++++ b/internal/message/grpc_server.go
+@@ -21,6 +21,12 @@ func (s *GRPCServer) SendMessage(ctx context.Context, req *imv1.SendMessageReque
+ 		return nil, status.Error(codes.InvalidArgument, "sender_id, conversation_id, client_message_id and content are required")
+ 	}
+ 	result, err := s.service.Send(ctx, req.GetSenderId(), req.GetClientMessageId(), req.GetConversationId(), req.GetContent())
++	if errors.Is(err, ErrInvalidMessage) {
++		return nil, status.Error(codes.InvalidArgument, "invalid message fields or lengths")
++	}
++	if errors.Is(err, ErrIdempotencyConflict) {
++		return nil, status.Error(codes.AlreadyExists, "client message ID used for a different request")
++	}
+ 	if errors.Is(err, conversation.ErrNotMember) {
+ 		return nil, status.Error(codes.PermissionDenied, "not a conversation member")
+ 	}
+diff --git a/internal/message/service.go b/internal/message/service.go
+index 64d61b4..5e748a1 100644
+--- a/internal/message/service.go
++++ b/internal/message/service.go
+@@ -33,6 +33,9 @@ func NewService(store Store, metrics ...*observability.Metrics) *Service {
+ }
+ 
+ func (s *Service) Send(ctx context.Context, senderID uint64, clientMessageID string, conversationID uint64, content string) (Result, error) {
++	if err := ValidateSend(senderID, clientMessageID, conversationID, content); err != nil {
++		return Result{}, err
++	}
+ 	started := time.Now()
+ 	result, err := s.store.Send(ctx, senderID, clientMessageID, conversationID, content)
+ 	if s.metrics != nil {
+diff --git a/internal/push/consumer.go b/internal/push/consumer.go
+index ae4f47e..38526a8 100644
+--- a/internal/push/consumer.go
++++ b/internal/push/consumer.go
+@@ -3,8 +3,11 @@ package push
+ import (
+ 	"context"
+ 	"encoding/json"
+-	"github.com/segmentio/kafka-go"
++	"errors"
++	"fmt"
+ 	"time"
++
++	"github.com/segmentio/kafka-go"
+ )
+ 
+ type ConsumerRecord struct {
+@@ -19,21 +22,57 @@ type KafkaReader struct{ reader *kafka.Reader }
+ 
+ func NewKafkaReader(reader *kafka.Reader) *KafkaReader { return &KafkaReader{reader: reader} }
+ func (r *KafkaReader) Fetch(ctx context.Context) (ConsumerRecord, error) {
+-	message, err := r.reader.FetchMessage(ctx)
+-	return ConsumerRecord{Value: message.Value, message: message}, err
++	m, err := r.reader.FetchMessage(ctx)
++	return ConsumerRecord{Value: m.Value, message: m}, err
+ }
+ func (r *KafkaReader) Commit(ctx context.Context, record ConsumerRecord) error {
+ 	return r.reader.CommitMessages(ctx, record.message)
+ }
+ 
++// DeadLetterSink must acknowledge only after durable storage succeeds.
++type DeadLetterSink interface {
++	Write(context.Context, ConsumerRecord, error) error
++}
++type KafkaDeadLetterSink struct {
++	writer interface {
++		WriteMessages(context.Context, ...kafka.Message) error
++	}
++}
++
++func NewKafkaDeadLetterSink(writer *kafka.Writer) *KafkaDeadLetterSink {
++	return &KafkaDeadLetterSink{writer: writer}
++}
++
++// DeadLetter preserves bytes exactly (JSON base64), even for malformed JSON.
++type DeadLetter struct {
++	Topic     string `json:"topic"`
++	Partition int    `json:"partition"`
++	Offset    int64  `json:"offset"`
++	Error     string `json:"error"`
++	Value     []byte `json:"value"`
++}
++
++func (s *KafkaDeadLetterSink) Write(ctx context.Context, record ConsumerRecord, cause error) error {
++	value, err := json.Marshal(DeadLetter{Topic: record.message.Topic, Partition: record.message.Partition, Offset: record.message.Offset, Error: cause.Error(), Value: record.Value})
++	if err != nil {
++		return err
++	}
++	return s.writer.WriteMessages(ctx, kafka.Message{Key: []byte(fmt.Sprintf("%s/%d/%d", record.message.Topic, record.message.Partition, record.message.Offset)), Value: value})
++}
++
+ type Consumer struct {
+ 	reader     Reader
+ 	service    *Service
++	sink       DeadLetterSink
+ 	retryDelay time.Duration
+ }
+ 
+-func NewConsumer(reader Reader, service *Service) *Consumer {
+-	return &Consumer{reader: reader, service: service, retryDelay: time.Second}
++func NewConsumer(reader Reader, service *Service, sinks ...DeadLetterSink) *Consumer {
++	c := &Consumer{reader: reader, service: service, retryDelay: time.Second}
++	if len(sinks) > 0 {
++		c.sink = sinks[0]
++	}
++	return c
+ }
+ func (c *Consumer) Run(ctx context.Context) error {
+ 	for {
+@@ -42,36 +81,78 @@ func (c *Consumer) Run(ctx context.Context) error {
+ 		}
+ 		record, err := c.reader.Fetch(ctx)
+ 		if err != nil {
+-			if ctx.Err() != nil {
+-				return ctx.Err()
+-			}
+-			if err := c.waitForRetry(ctx); err != nil {
++			if err = c.waitForRetry(ctx); err != nil {
+ 				return err
+ 			}
+ 			continue
+ 		}
+-		for {
+-			var event MessageCreated
+-			err := json.Unmarshal(record.Value, &event)
+-			if err == nil {
+-				err = c.service.Handle(ctx, event)
+-			}
+-			if err == nil {
+-				err = c.reader.Commit(ctx, record)
+-			}
+-			if err == nil {
+-				break
++		var event MessageCreated
++		err = json.Unmarshal(record.Value, &event)
++		if err == nil {
++			err = validateEvent(event)
++		}
++		if err == nil {
++			pending := event.RecipientIDs
++			for attempt := 0; attempt < 3; attempt++ {
++				if ctx.Err() != nil {
++					return ctx.Err()
++				}
++				pending, err = c.service.handleRecipients(ctx, event, pending)
++				if err == nil {
++					break
++				}
++				if attempt < 2 {
++					if waitErr := c.waitForRetry(ctx); waitErr != nil {
++						return waitErr
++					}
++				}
+ 			}
+-			if ctx.Err() != nil {
+-				return ctx.Err()
++		}
++		if ctx.Err() != nil {
++			return ctx.Err()
++		}
++		if err != nil {
++			if c.sink == nil {
++				return fmt.Errorf("dead-letter sink unavailable; record remains uncommitted: %w", err)
+ 			}
+-			if err := c.waitForRetry(ctx); err != nil {
++			cause := err
++			if err = c.retry(ctx, func(callCtx context.Context) error { return c.sink.Write(callCtx, record, cause) }); err != nil {
+ 				return err
+ 			}
+ 		}
++		// Commit retries never rerun delivery or archival for this record.
++		if err = c.retry(ctx, func(callCtx context.Context) error { return c.reader.Commit(callCtx, record) }); err != nil {
++			return err
++		}
++	}
++}
++func validateEvent(e MessageCreated) error {
++	if e.MessageID == 0 || e.ConversationID == 0 || e.Sequence == 0 || e.SenderID == 0 || e.Content == "" {
++		return errors.New("invalid message-created event: required field missing")
++	}
++	for _, id := range e.RecipientIDs {
++		if id == 0 {
++			return errors.New("invalid message-created event: zero recipient")
++		}
++	}
++	return nil
++}
++func (c *Consumer) retry(ctx context.Context, fn func(context.Context) error) error {
++	for {
++		if err := ctx.Err(); err != nil {
++			return err
++		}
++		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
++		err := fn(callCtx)
++		cancel()
++		if err == nil {
++			return nil
++		}
++		if err = c.waitForRetry(ctx); err != nil {
++			return err
++		}
+ 	}
+ }
+-
+ func (c *Consumer) waitForRetry(ctx context.Context) error {
+ 	timer := time.NewTimer(c.retryDelay)
+ 	defer timer.Stop()
+diff --git a/internal/push/service.go b/internal/push/service.go
+index f3d4e05..217e287 100644
+--- a/internal/push/service.go
++++ b/internal/push/service.go
+@@ -3,14 +3,16 @@ package push
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"strconv"
+ 	"time"
+ 
+ 	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/observability"
++	"goim/internal/rpcsecurity"
+ 	"google.golang.org/grpc"
+-	"google.golang.org/grpc/credentials/insecure"
++	"google.golang.org/grpc/credentials"
+ )
+ 
+ type MessageCreated struct {
+@@ -27,10 +29,20 @@ type Routes interface {
+ type Dialer interface {
+ 	Deliver(context.Context, string, uint64, *imv1.DeliverMessageRequest) error
+ }
+-type GRPCDialer struct{}
++type GRPCDialer struct {
++	Credentials credentials.TransportCredentials
++}
+ 
+-func (GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request *imv1.DeliverMessageRequest) error {
+-	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
++func (d GRPCDialer) Deliver(ctx context.Context, address string, _ uint64, request *imv1.DeliverMessageRequest) error {
++	cred := d.Credentials
++	if cred == nil {
++		var err error
++		cred, err = rpcsecurity.LoadEnvironment().ClientCredentials()
++		if err != nil {
++			return err
++		}
++	}
++	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(cred))
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -60,29 +72,37 @@ func NewService(routes Routes, dialer Dialer, timeout time.Duration, metrics ...
+ // Handle intentionally does not suppress duplicate message IDs: publisher and
+ // Kafka retries are at-least-once, and clients deduplicate by message_id.
+ func (s *Service) Handle(ctx context.Context, event MessageCreated) error {
+-	for _, recipientID := range event.RecipientIDs {
+-		if recipientID == 0 || recipientID == event.SenderID {
++	_, err := s.handleRecipients(ctx, event, event.RecipientIDs)
++	return err
++}
++
++func (s *Service) handleRecipients(ctx context.Context, event MessageCreated, recipients []uint64) ([]uint64, error) {
++	var failed []uint64
++	var failures []error
++	seen := make(map[uint64]bool, len(recipients))
++	for _, id := range recipients {
++		if id == 0 || id == event.SenderID || seen[id] {
+ 			continue
+ 		}
+-		address, online, err := s.routes.Get(ctx, strconv.FormatUint(recipientID, 10))
+-		if err != nil {
+-			return fmt.Errorf("find route for recipient %d: %w", recipientID, err)
+-		}
+-		if !online {
+-			continue
++		seen[id] = true
++		if err := ctx.Err(); err != nil {
++			return failed, err
+ 		}
+ 		deliveryCtx, cancel := context.WithTimeout(ctx, s.timeout)
+-		err = s.dialer.Deliver(deliveryCtx, address, recipientID, &imv1.DeliverMessageRequest{MessageId: event.MessageID, ConversationId: event.ConversationID, Sequence: event.Sequence, SenderId: event.SenderID, RecipientId: recipientID, Content: event.Content})
++		address, online, err := s.routes.Get(deliveryCtx, strconv.FormatUint(id, 10))
++		if err == nil && online {
++			err = s.dialer.Deliver(deliveryCtx, address, id, &imv1.DeliverMessageRequest{MessageId: event.MessageID, ConversationId: event.ConversationID, Sequence: event.Sequence, SenderId: event.SenderID, RecipientId: id, Content: event.Content})
++		}
+ 		cancel()
+ 		if err != nil {
++			failed = append(failed, id)
++			failures = append(failures, fmt.Errorf("deliver message %d to recipient %d: %w", event.MessageID, id, err))
+ 			if s.metrics != nil {
+ 				s.metrics.PushFailed()
+ 			}
+-			return fmt.Errorf("deliver message %d to recipient %d: %w", event.MessageID, recipientID, err)
+-		}
+-		if s.metrics != nil {
++		} else if online && s.metrics != nil {
+ 			s.metrics.PushDelivered()
+ 		}
+ 	}
+-	return nil
++	return failed, errors.Join(failures...)
+ }
+diff --git a/internal/push/service_test.go b/internal/push/service_test.go
+index e4e1c95..c340ae6 100644
+--- a/internal/push/service_test.go
++++ b/internal/push/service_test.go
+@@ -30,7 +30,7 @@ func TestServiceDecodesPersistedOutboxPayloadIntoDeliveryRequest(t *testing.T) {
+ }
+ 
+ func TestConsumerCommitsOnlyAfterSuccessfulDelivery(t *testing.T) {
+-	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}})
++	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}})
+ 	if err != nil {
+ 		t.Fatalf("marshal event: %v", err)
+ 	}
+@@ -48,11 +48,11 @@ func TestConsumerCommitsOnlyAfterSuccessfulDelivery(t *testing.T) {
+ }
+ 
+ func TestConsumerRetriesUncommittedRecordThenResumes(t *testing.T) {
+-	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}})
++	payload, err := json.Marshal(MessageCreated{MessageID: 11, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}})
+ 	if err != nil {
+ 		t.Fatalf("marshal event: %v", err)
+ 	}
+-	secondPayload, err := json.Marshal(MessageCreated{MessageID: 12, ConversationID: 9, RecipientIDs: []uint64{3}})
++	secondPayload, err := json.Marshal(MessageCreated{MessageID: 12, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}})
+ 	if err != nil {
+ 		t.Fatalf("marshal second event: %v", err)
+ 	}
+@@ -99,7 +99,7 @@ func TestServiceAllowsDuplicateMessageDelivery(t *testing.T) {
+ 	routes := &fakeRoutes{routes: map[string]string{"3": "gateway-b"}}
+ 	dialer := &fakeDialer{}
+ 	service := NewService(routes, dialer, time.Second)
+-	event := MessageCreated{MessageID: 11, ConversationID: 9, RecipientIDs: []uint64{3}}
++	event := MessageCreated{MessageID: 11, ConversationID: 9, Sequence: 1, SenderID: 1, Content: "hello", RecipientIDs: []uint64{3}}
+ 
+ 	if err := service.Handle(context.Background(), event); err != nil {
+ 		t.Fatalf("first Handle() error = %v", err)
+diff --git a/internal/repository/mysql/conversation_member.go b/internal/repository/mysql/conversation_member.go
+index 41fe33b..bb28a7a 100644
+--- a/internal/repository/mysql/conversation_member.go
++++ b/internal/repository/mysql/conversation_member.go
+@@ -51,6 +51,9 @@ func (r *ConversationMemberRepository) FindOrCreateDirect(ctx context.Context, d
+ }
+ 
+ func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (conversation.Conversation, error) {
++	if len(memberIDs) >= conversation.MaxGroupMembers {
++		return conversation.Conversation{}, conversation.ErrGroupFull
++	}
+ 	tx, err := r.db.BeginTx(ctx, nil)
+ 	if err != nil {
+ 		return conversation.Conversation{}, fmt.Errorf("begin group: %w", err)
+@@ -67,6 +70,12 @@ func (r *ConversationMemberRepository) CreateGroup(ctx context.Context, ownerID
+ 	conversationID := uint64(id)
+ 	members := append([]uint64{ownerID}, memberIDs...)
+ 	for index, memberID := range members {
++		if index >= conversation.ConsentThreshold {
++			if _, err := tx.ExecContext(ctx, "INSERT INTO group_invitations (conversation_id, inviter_id, invitee_id) VALUES (?, ?, ?)", conversationID, ownerID, memberID); err != nil {
++				return conversation.Conversation{}, fmt.Errorf("invite group member: %w", err)
++			}
++			continue
++		}
+ 		role := conversation.RoleMember
+ 		if index == 0 {
+ 			role = conversation.RoleAdmin
+@@ -113,13 +122,13 @@ func (r *ConversationMemberRepository) MemberRole(ctx context.Context, conversat
+ 	return role, nil
+ }
+ 
+-func (r *ConversationMemberRepository) AddMember(ctx context.Context, conversationID, userID uint64, role conversation.Role) error {
+-	if _, err := r.db.ExecContext(ctx,
+-		"INSERT IGNORE INTO conversation_members (conversation_id, user_id, role) VALUES (?, ?, ?)", conversationID, userID, role,
+-	); err != nil {
+-		return fmt.Errorf("add conversation member: %w", err)
++func (r *ConversationMemberRepository) MemberHistoryBoundary(ctx context.Context, conversationID, userID uint64) (uint64, error) {
++	var boundary uint64
++	err := r.db.QueryRowContext(ctx, "SELECT history_after_sequence FROM conversation_members WHERE conversation_id=? AND user_id=?", conversationID, userID).Scan(&boundary)
++	if errors.Is(err, sql.ErrNoRows) {
++		return 0, conversation.ErrNotMember
+ 	}
+-	return nil
++	return boundary, err
+ }
+ 
+ func (r *ConversationMemberRepository) ListMessages(ctx context.Context, conversationID, after uint64, limit int) ([]conversation.Message, error) {
+diff --git a/internal/repository/mysql/conversation_test.go b/internal/repository/mysql/conversation_test.go
+index 631295f..6e2d362 100644
+--- a/internal/repository/mysql/conversation_test.go
++++ b/internal/repository/mysql/conversation_test.go
+@@ -76,6 +76,9 @@ func openTestDatabase(t *testing.T) *sql.DB {
+ 
+ func resetSchema(t *testing.T, db *sql.DB) {
+ 	t.Helper()
++	if _, err := db.Exec("DROP TABLE IF EXISTS group_invitations"); err != nil {
++		t.Fatal(err)
++	}
+ 	for _, name := range []string{
+ 		"000003_message_id_allocations.down.sql",
+ 		"000001_initial.down.sql",
+@@ -83,6 +86,7 @@ func resetSchema(t *testing.T, db *sql.DB) {
+ 		"000002_conversation_direct_key.up.sql",
+ 		"000003_message_id_allocations.up.sql",
+ 		"000004_outbox_key_order.up.sql",
++		"000005_group_admission.up.sql",
+ 	} {
+ 		contents, err := os.ReadFile(filepath.Join("..", "..", "..", "migrations", name))
+ 		if err != nil {
+diff --git a/internal/repository/mysql/message.go b/internal/repository/mysql/message.go
+index 488d6af..2984c3f 100644
+--- a/internal/repository/mysql/message.go
++++ b/internal/repository/mysql/message.go
+@@ -24,6 +24,9 @@ func NewMessageRepository(db *sql.DB) *MessageRepository {
+ }
+ 
+ func (r *MessageRepository) Send(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
++	if err := message.ValidateSend(senderID, clientID, conversationID, content); err != nil {
++		return message.Result{}, err
++	}
+ 	return retryMessageTransaction(ctx, func() (message.Result, error) {
+ 		return r.sendOnce(ctx, senderID, clientID, conversationID, content)
+ 	})
+@@ -52,11 +55,20 @@ func retryMessageTransaction(ctx context.Context, send func() (message.Result, e
+ }
+ 
+ func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
+-	tx, err := r.db.BeginTx(ctx, nil)
++	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+ 	if err != nil {
+ 		return message.Result{}, fmt.Errorf("begin message transaction: %w", err)
+ 	}
+ 	defer tx.Rollback()
++	// Admission uses this same lock, so its history boundary and this send's
++	// recipient snapshot agree even when invitation acceptance races a send.
++	var lockedID uint64
++	if err := tx.QueryRowContext(ctx, "SELECT id FROM conversations WHERE id=? FOR UPDATE", conversationID).Scan(&lockedID); err != nil {
++		if errors.Is(err, sql.ErrNoRows) {
++			return message.Result{}, conversation.ErrNotMember
++		}
++		return message.Result{}, err
++	}
+ 
+ 	var member uint64
+ 	err = tx.QueryRowContext(ctx, "SELECT user_id FROM conversation_members WHERE conversation_id = ? AND user_id = ?", conversationID, senderID).Scan(&member)
+@@ -68,8 +80,13 @@ func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clien
+ 	}
+ 
+ 	var existing message.Result
+-	err = tx.QueryRowContext(ctx, `SELECT m.id, m.sequence FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ? FOR UPDATE`, senderID, clientID).Scan(&existing.MessageID, &existing.Sequence)
++	var existingConversation uint64
++	var existingContent, existingClientID string
++	err = tx.QueryRowContext(ctx, `SELECT m.id, m.sequence, m.conversation_id, m.content, d.client_message_id FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ? FOR UPDATE`, senderID, clientID).Scan(&existing.MessageID, &existing.Sequence, &existingConversation, &existingContent, &existingClientID)
+ 	if err == nil {
++		if existingConversation != conversationID || existingContent != content || existingClientID != clientID {
++			return message.Result{}, message.ErrIdempotencyConflict
++		}
+ 		existing.Duplicate = true
+ 		return existing, tx.Commit()
+ 	}
+@@ -99,7 +116,7 @@ func (r *MessageRepository) sendOnce(ctx context.Context, senderID uint64, clien
+ 		var mysqlErr *mysql.MySQLError
+ 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+ 			_ = tx.Rollback()
+-			return r.existingResult(ctx, senderID, clientID)
++			return r.existingResult(ctx, senderID, clientID, conversationID, content)
+ 		}
+ 		return message.Result{}, fmt.Errorf("insert message deduplication: %w", err)
+ 	}
+@@ -153,12 +170,17 @@ func reserveMessageID(ctx context.Context, tx *sql.Tx) (uint64, error) {
+ 	return uint64(id), nil
+ }
+ 
+-func (r *MessageRepository) existingResult(ctx context.Context, senderID uint64, clientID string) (message.Result, error) {
++func (r *MessageRepository) existingResult(ctx context.Context, senderID uint64, clientID string, conversationID uint64, content string) (message.Result, error) {
+ 	var result message.Result
+-	err := r.db.QueryRowContext(ctx, `SELECT m.id, m.sequence FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ?`, senderID, clientID).Scan(&result.MessageID, &result.Sequence)
++	var existingConversation uint64
++	var existingContent, existingClientID string
++	err := r.db.QueryRowContext(ctx, `SELECT m.id, m.sequence, m.conversation_id, m.content, d.client_message_id FROM message_deduplications d JOIN messages m ON m.id = d.message_id WHERE d.sender_id = ? AND d.client_message_id = ?`, senderID, clientID).Scan(&result.MessageID, &result.Sequence, &existingConversation, &existingContent, &existingClientID)
+ 	if err != nil {
+ 		return message.Result{}, fmt.Errorf("read raced message deduplication: %w", err)
+ 	}
++	if existingConversation != conversationID || existingContent != content || existingClientID != clientID {
++		return message.Result{}, message.ErrIdempotencyConflict
++	}
+ 	result.Duplicate = true
+ 	return result, nil
+ }
+diff --git a/internal/transport/httpapi/auth_handler.go b/internal/transport/httpapi/auth_handler.go
+index 4f65dbd..2d7f4f6 100644
+--- a/internal/transport/httpapi/auth_handler.go
++++ b/internal/transport/httpapi/auth_handler.go
+@@ -1,10 +1,12 @@
+ package httpapi
+ 
+ import (
++	"context"
+ 	"encoding/json"
+ 	"errors"
+ 	"io"
+ 	"net/http"
++	"time"
+ 
+ 	"github.com/gin-gonic/gin"
+ 
+@@ -34,7 +36,19 @@ func decodeAuthRequest(c *gin.Context, target any) bool {
+ }
+ 
+ type authHandler struct {
+-	service *auth.Service
++	service    *auth.Service
++	protection *Protection
++}
++
++func (h *authHandler) protectAccount(c *gin.Context, action, email string) bool {
++	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
++	defer cancel()
++	identity, err := h.service.AttemptIdentity(ctx, email)
++	if err != nil {
++		writeError(c, http.StatusServiceUnavailable, "unavailable", "authentication unavailable")
++		return false
++	}
++	return h.protection.account(c, action, identity)
+ }
+ 
+ type registerRequest struct {
+@@ -48,6 +62,14 @@ func (h *authHandler) register(c *gin.Context) {
+ 	if !decodeAuthRequest(c, &request) {
+ 		return
+ 	}
++	if !h.protectAccount(c, "register", request.Email) {
++		return
++	}
++	release, ok := h.protection.acquirePassword(c)
++	if !ok {
++		return
++	}
++	defer release()
+ 	user, err := h.service.Register(c.Request.Context(), request.Email, request.Password, request.DisplayName)
+ 	if errors.Is(err, auth.ErrEmailAlreadyRegistered) {
+ 		writeError(c, http.StatusConflict, "email_already_registered", "email already registered")
+@@ -72,6 +94,14 @@ func (h *authHandler) login(c *gin.Context) {
+ 	if !decodeAuthRequest(c, &request) {
+ 		return
+ 	}
++	if !h.protectAccount(c, "login", request.Email) {
++		return
++	}
++	release, ok := h.protection.acquirePassword(c)
++	if !ok {
++		return
++	}
++	defer release()
+ 	token, err := h.service.Login(c.Request.Context(), request.Email, request.Password)
+ 	if err != nil {
+ 		writeError(c, http.StatusUnauthorized, "invalid_credentials", "invalid email or password")
+diff --git a/internal/transport/httpapi/conversation_handler_test.go b/internal/transport/httpapi/conversation_handler_test.go
+index 444f00a..899f46e 100644
+--- a/internal/transport/httpapi/conversation_handler_test.go
++++ b/internal/transport/httpapi/conversation_handler_test.go
+@@ -447,3 +447,7 @@ func (s *httpConversationStore) ReadState(context.Context, uint64) (conversation
+ }
+ 
+ var _ conversation.Repository = (*httpConversationStore)(nil)
++
++func (s *httpConversationStore) MemberHistoryBoundary(context.Context, uint64, uint64) (uint64, error) {
++	return 0, nil
++}
+diff --git a/internal/transport/httpapi/group_handler.go b/internal/transport/httpapi/group_handler.go
+index ac73861..fd8bf0d 100644
+--- a/internal/transport/httpapi/group_handler.go
++++ b/internal/transport/httpapi/group_handler.go
+@@ -1,7 +1,6 @@
+ package httpapi
+ 
+ import (
+-	"encoding/json"
+ 	"errors"
+ 	"net/http"
+ 
+@@ -26,12 +25,11 @@ func (h *groupHandler) create(c *gin.Context) {
+ 		return
+ 	}
+ 	var request createGroupRequest
+-	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
+-		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
++	if !decodeGroupRequest(c, &request) {
+ 		return
+ 	}
+ 	group, err := h.service.CreateGroup(c.Request.Context(), userID, request.MemberIDs)
+-	if errors.Is(err, conversation.ErrInvalidMember) {
++	if errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrGroupFull) {
+ 		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+ 		return
+ 	}
+@@ -60,16 +58,15 @@ func (h *groupHandler) addMember(c *gin.Context) {
+ 		return
+ 	}
+ 	var request addGroupMemberRequest
+-	if json.NewDecoder(c.Request.Body).Decode(&request) != nil {
+-		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
++	if !decodeGroupRequest(c, &request) {
+ 		return
+ 	}
+-	err := h.service.AddMember(c.Request.Context(), actorID, conversationID, request.UserID)
++	admission, err := h.service.InviteMember(c.Request.Context(), actorID, conversationID, request.UserID)
+ 	if errors.Is(err, conversation.ErrNotGroupAdmin) || errors.Is(err, conversation.ErrNotMember) {
+ 		writeError(c, http.StatusForbidden, "forbidden", "group administrator required")
+ 		return
+ 	}
+-	if errors.Is(err, conversation.ErrNotGroup) || errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrConversationNotFound) {
++	if errors.Is(err, conversation.ErrNotGroup) || errors.Is(err, conversation.ErrInvalidMember) || errors.Is(err, conversation.ErrConversationNotFound) || errors.Is(err, conversation.ErrGroupFull) {
+ 		writeError(c, http.StatusBadRequest, "invalid_request", "invalid request")
+ 		return
+ 	}
+@@ -77,5 +74,9 @@ func (h *groupHandler) addMember(c *gin.Context) {
+ 		writeError(c, http.StatusInternalServerError, "internal_error", "internal server error")
+ 		return
+ 	}
+-	c.Status(http.StatusNoContent)
++	if admission.Joined {
++		c.Status(http.StatusNoContent)
++	} else {
++		writeJSON(c, http.StatusAccepted, admission)
++	}
+ }
+diff --git a/internal/transport/httpapi/router.go b/internal/transport/httpapi/router.go
+index e8333cc..39dc9ae 100644
+--- a/internal/transport/httpapi/router.go
++++ b/internal/transport/httpapi/router.go
+@@ -13,6 +13,13 @@ import (
+ )
+ 
+ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.HandlerFunc, conversations ...*conversation.Service) *gin.Engine {
++	return NewRouterWithProtection(service, tokens, protected, NewProtection(&memoryAttempts{}, 16), conversations...)
++}
++
++func NewRouterWithProtection(service *auth.Service, tokens auth.TokenVerifier, protected gin.HandlerFunc, protection *Protection, conversations ...*conversation.Service) *gin.Engine {
++	if protection == nil {
++		protection = NewProtection(nil, 16)
++	}
+ 	engine := gin.New()
+ 	engine.HandleMethodNotAllowed = true
+ 	engine.RedirectTrailingSlash = false
+@@ -23,9 +30,9 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
+ 	engine.Use(serveMuxPathNormalization)
+ 	v1 := engine.Group("/v1")
+ 	if service != nil {
+-		handler := &authHandler{service: service}
+-		v1.POST("/auth/register", handler.register)
+-		v1.POST("/auth/login", handler.login)
++		handler := &authHandler{service: service, protection: protection}
++		v1.POST("/auth/register", protection.authSource("register"), handler.register)
++		v1.POST("/auth/login", protection.authSource("login"), handler.login)
+ 	}
+ 	if protected != nil {
+ 		v1.GET("/me", RequireUser(tokens), protected)
+@@ -39,8 +46,10 @@ func NewRouter(service *auth.Service, tokens auth.TokenVerifier, protected gin.H
+ 		v1.GET("/conversations/:id/read-state", RequireUser(tokens), conversationHandler.getReadState)
+ 		v1.GET("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
+ 		v1.HEAD("/conversations/:id/messages", RequireUser(tokens), conversationHandler.listMessages)
+-		v1.POST("/groups", RequireUser(tokens), groupHandler.create)
+-		v1.POST("/groups/:id/members", RequireUser(tokens), groupHandler.addMember)
++		v1.POST("/groups", RequireUser(tokens), protection.groupMutation, groupHandler.create)
++		v1.POST("/groups/:id/members", RequireUser(tokens), protection.groupMutation, groupHandler.addMember)
++		v1.GET("/group-invitations", RequireUser(tokens), groupHandler.listInvitations)
++		v1.PUT("/group-invitations/:id", RequireUser(tokens), protection.groupMutation, groupHandler.respondInvitation)
+ 	}
+ 	return engine
+ }
+diff --git a/internal/transport/ws/validate.go b/internal/transport/ws/validate.go
+index 4564fbe..9e4220c 100644
+--- a/internal/transport/ws/validate.go
++++ b/internal/transport/ws/validate.go
+@@ -4,6 +4,7 @@ import (
+ 	"bytes"
+ 	"encoding/json"
+ 	"errors"
++	"goim/internal/message"
+ 	"io"
+ 	"strings"
+ )
+@@ -35,6 +36,9 @@ func ValidateClientFrame(data []byte, maxContentBytes int) (Frame, error) {
+ 		if len([]byte(frame.Content)) > maxContentBytes {
+ 			return Frame{}, ErrContentTooLarge
+ 		}
++		if message.ValidateSend(1, frame.ClientMessageID, frame.ConversationID, frame.Content) != nil {
++			return Frame{}, ErrInvalidFrame
++		}
+ 	case TypePing:
+ 	case TypeSync:
+ 		if frame.ConversationID == 0 {

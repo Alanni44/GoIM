@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"goim/internal/message"
 	"io"
 	"strings"
 )
@@ -34,6 +35,9 @@ func ValidateClientFrame(data []byte, maxContentBytes int) (Frame, error) {
 		}
 		if len([]byte(frame.Content)) > maxContentBytes {
 			return Frame{}, ErrContentTooLarge
+		}
+		if message.ValidateSend(1, frame.ClientMessageID, frame.ConversationID, frame.Content) != nil {
+			return Frame{}, ErrInvalidFrame
 		}
 	case TypePing:
 	case TypeSync:

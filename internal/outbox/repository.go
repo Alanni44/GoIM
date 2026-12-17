@@ -51,7 +51,8 @@ func (r *Repository) Claim(ctx context.Context, limit int) (Batch, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("outbox claim limit must be positive")
 	}
-	tx, err := r.db.BeginTx(ctx, nil)
+	// Queue claims must not gap-lock insertion of new transactional events.
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, fmt.Errorf("begin outbox claim: %w", err)
 	}

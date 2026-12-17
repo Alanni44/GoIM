@@ -1,0 +1,1444 @@
+84317d3 fix: reclaim retired presence lifecycle gates
+945f599 fix: keep delivery off presence cleanup path
+50f369f fix: clean presence after slow consumer eviction
+1a0a6de fix: preserve presence for concurrent local sessions
+11fa767 feat: route WebSocket sends through message service
+ cmd/gateway/main.go                                |  37 +++++-
+ cmd/message/main.go                                |  40 +++++-
+ configs/config.example.yaml                        |   2 +
+ go.mod                                             |   3 +
+ go.sum                                             |  10 ++
+ internal/config/config.go                          |   6 +
+ internal/config/config_test.go                     |   7 +
+ .../config/testdata/missing-message-address.yaml   |   4 +
+ internal/gateway/connection.go                     |   9 ++
+ internal/gateway/handler.go                        | 102 +++++++++++++-
+ internal/gateway/handler_test.go                   | 146 +++++++++++++++++++++
+ internal/gateway/manager.go                        | 121 +++++++++++++----
+ internal/gateway/manager_test.go                   | 107 +++++++++++++++
+ internal/message/client.go                         |  18 +++
+ internal/presence/heartbeat.go                     |  38 ++++++
+ internal/presence/repository.go                    | 116 ++++++++++++++++
+ internal/presence/repository_test.go               |  70 ++++++++++
+ internal/transport/ws/frame.go                     |  14 +-
+ 18 files changed, 814 insertions(+), 36 deletions(-)
+diff --git a/cmd/gateway/main.go b/cmd/gateway/main.go
+index 4fc460c..60ea47b 100644
+--- a/cmd/gateway/main.go
++++ b/cmd/gateway/main.go
+@@ -1,38 +1,69 @@
+ package main
+ 
+ import (
+ 	"context"
+ 	"flag"
+ 	"log"
+ 	"net/http"
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
++	"time"
+ 
++	"github.com/redis/go-redis/v9"
++
++	"goim/internal/auth"
+ 	"goim/internal/config"
++	"goim/internal/gateway"
+ 	"goim/internal/health"
++	"goim/internal/message"
++	"goim/internal/presence"
+ )
+ 
+ func main() { run("gateway") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+ 	c, err := config.Load(*configPath)
+ 	if err != nil {
+ 		log.Fatalf("load config: %v", err)
+ 	}
+ 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+ 	defer stop()
++	messageConnection, messageClient, err := message.DialMessageService(ctx, c.Message.GRPCAddr)
++	if err != nil {
++		log.Fatalf("connect message service: %v", err)
++	}
++	defer messageConnection.Close()
++	redisAddress := os.Getenv("GOIM_REDIS_ADDR")
++	if redisAddress == "" {
++		redisAddress = "127.0.0.1:6379"
++	}
++	redisClient := redis.NewClient(&redis.Options{Addr: redisAddress})
++	defer redisClient.Close()
++	gatewayID, err := os.Hostname()
++	if err != nil {
++		gatewayID = "gateway"
++	}
++	jwtSecret := os.Getenv("GOIM_JWT_SECRET")
++	if jwtSecret == "" {
++		log.Fatal("GOIM_JWT_SECRET is required")
++	}
++	wsHandler := gateway.NewHandler(gateway.NewManager(), auth.NewTokenManager(jwtSecret, 24*time.Hour), gateway.HandlerOptions{
++		MessageClient: messageClient,
++		Presence:      presence.NewRepository(presence.NewRedisStore(redisClient)),
++		GatewayID:     gatewayID,
++	})
+ 	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+-		if r.URL.Path != "/healthz" {
+-			http.NotFound(w, r)
++		if r.URL.Path == "/healthz" {
++			w.WriteHeader(http.StatusOK)
+ 			return
+ 		}
+-		w.WriteHeader(http.StatusOK)
++		wsHandler.ServeHTTP(w, r)
+ 	})}
+ 	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+ 	if err := health.Run(ctx, server); err != nil {
+ 		log.Fatal(err)
+ 	}
+ }
+diff --git a/cmd/message/main.go b/cmd/message/main.go
+index 3926e6c..d1a6982 100644
+--- a/cmd/message/main.go
++++ b/cmd/message/main.go
+@@ -1,38 +1,74 @@
+ package main
+ 
+ import (
+ 	"context"
+ 	"flag"
+ 	"log"
++	"net"
+ 	"net/http"
+ 	"os"
+ 	"os/signal"
+ 	"syscall"
+ 
++	"google.golang.org/grpc"
++
++	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/config"
+ 	"goim/internal/health"
++	"goim/internal/message"
++	"goim/internal/repository/mysql"
+ )
+ 
+ func main() { run("message") }
+ 
+ func run(service string) {
+ 	configPath := flag.String("config", "configs/config.example.yaml", "configuration file")
+ 	flag.Parse()
+ 	c, err := config.Load(*configPath)
+ 	if err != nil {
+ 		log.Fatalf("load config: %v", err)
+ 	}
+ 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+ 	defer stop()
++	dsn := os.Getenv("GOIM_MYSQL_DSN")
++	if dsn == "" {
++		log.Fatal("GOIM_MYSQL_DSN is required")
++	}
++	db, err := mysql.Open(dsn)
++	if err != nil {
++		log.Fatalf("open message database: %v", err)
++	}
++	defer db.Close()
++	listener, err := net.Listen("tcp", c.Message.GRPCAddr)
++	if err != nil {
++		log.Fatalf("listen Message gRPC: %v", err)
++	}
++	grpcServer := grpc.NewServer()
++	imv1.RegisterMessageServiceServer(grpcServer, message.NewGRPCServer(message.NewService(mysql.NewMessageRepository(db))))
++	grpcErrors := make(chan error, 1)
++	go func() { grpcErrors <- grpcServer.Serve(listener) }()
+ 	server := &http.Server{Addr: c.HTTPAddr, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		if r.URL.Path != "/healthz" {
+ 			http.NotFound(w, r)
+ 			return
+ 		}
+ 		w.WriteHeader(http.StatusOK)
+ 	})}
+-	log.Printf("%s health server listening on %s", service, c.HTTPAddr)
+-	if err := health.Run(ctx, server); err != nil {
++	healthErrors := make(chan error, 1)
++	go func() { healthErrors <- health.Run(ctx, server) }()
++	log.Printf("%s Message gRPC listening on %s; health server listening on %s", service, c.Message.GRPCAddr, c.HTTPAddr)
++	select {
++	case err := <-grpcErrors:
++		log.Fatal(err)
++	case err := <-healthErrors:
+ 		log.Fatal(err)
++	case <-ctx.Done():
++		grpcServer.GracefulStop()
++		if err := <-grpcErrors; err != nil {
++			log.Fatal(err)
++		}
++		if err := <-healthErrors; err != nil {
++			log.Fatal(err)
++		}
+ 	}
+ }
+diff --git a/configs/config.example.yaml b/configs/config.example.yaml
+index 2db54f9..cae1456 100644
+--- a/configs/config.example.yaml
++++ b/configs/config.example.yaml
+@@ -1,3 +1,5 @@
+ http_addr: ":8080"
+ gateway:
+   grpc_addr: ":9090"
++message:
++  grpc_addr: ":9091"
+diff --git a/go.mod b/go.mod
+index 9e076ec..a6370d6 100644
+--- a/go.mod
++++ b/go.mod
+@@ -1,20 +1,23 @@
+ module goim
+ 
+ go 1.26
+ 
+ require (
+ 	github.com/go-sql-driver/mysql v1.9.3
+ 	github.com/gorilla/websocket v1.5.3
++	github.com/redis/go-redis/v9 v9.16.0
+ 	golang.org/x/crypto v0.39.0
+ 	google.golang.org/grpc v1.75.1
+ 	google.golang.org/protobuf v1.36.9
+ 	gopkg.in/yaml.v3 v3.0.1
+ )
+ 
+ require (
+ 	filippo.io/edwards25519 v1.1.0 // indirect
++	github.com/cespare/xxhash/v2 v2.3.0 // indirect
++	github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f // indirect
+ 	golang.org/x/net v0.41.0 // indirect
+ 	golang.org/x/sys v0.33.0 // indirect
+ 	golang.org/x/text v0.26.0 // indirect
+ 	google.golang.org/genproto/googleapis/rpc v0.0.0-20250707201910-8d1bb00bc6a7 // indirect
+ )
+diff --git a/go.sum b/go.sum
+index 3a8dbad..928da47 100644
+--- a/go.sum
++++ b/go.sum
+@@ -1,26 +1,36 @@
+ filippo.io/edwards25519 v1.1.0 h1:FNf4tywRC1HmFuKW5xopWpigGjJKiJSV0Cqo0cJWDaA=
+ filippo.io/edwards25519 v1.1.0/go.mod h1:BxyFTGdWcka3PhytdK4V28tE5sGfRvvvRV7EaN4VDT4=
++github.com/bsm/ginkgo/v2 v2.12.0 h1:Ny8MWAHyOepLGlLKYmXG4IEkioBysk6GpaRTLC8zwWs=
++github.com/bsm/ginkgo/v2 v2.12.0/go.mod h1:SwYbGRRDovPVboqFv0tPTcG1sN61LM1Z4ARdbAV9g4c=
++github.com/bsm/gomega v1.27.10 h1:yeMWxP2pV2fG3FgAODIY8EiRE3dy0aeFYt4l7wh6yKA=
++github.com/bsm/gomega v1.27.10/go.mod h1:JyEr/xRbxbtgWNi8tIEVPUYZ5Dzef52k01W3YH0H+O0=
++github.com/cespare/xxhash/v2 v2.3.0 h1:UL815xU9SqsFlibzuggzjXhog7bL6oX9BbNZnL2UFvs=
++github.com/cespare/xxhash/v2 v2.3.0/go.mod h1:VGX0DQ3Q6kWi7AoAeZDth3/j3BFtOZR5XLFGgcrjCOs=
++github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f h1:lO4WD4F/rVNCu3HqELle0jiPLLBs70cWOduZpkS1E78=
++github.com/dgryski/go-rendezvous v0.0.0-20200823014737-9f7001d12a5f/go.mod h1:cuUVRXasLTGF7a8hSLbxyZXjz+1KgoB3wDUb6vlszIc=
+ github.com/go-logr/logr v1.4.3 h1:CjnDlHq8ikf6E492q6eKboGOC0T8CDaOvkHCIg8idEI=
+ github.com/go-logr/logr v1.4.3/go.mod h1:9T104GzyrTigFIr8wt5mBrctHMim0Nb2HLGrmQ40KvY=
+ github.com/go-logr/stdr v1.2.2 h1:hSWxHoqTgW2S2qGc0LTAI563KZ5YKYRhT3MFKZMbjag=
+ github.com/go-logr/stdr v1.2.2/go.mod h1:mMo/vtBO5dYbehREoey6XUKy/eSumjCCveDpRre4VKE=
+ github.com/go-sql-driver/mysql v1.9.3 h1:U/N249h2WzJ3Ukj8SowVFjdtZKfu9vlLZxjPXV1aweo=
+ github.com/go-sql-driver/mysql v1.9.3/go.mod h1:qn46aNg1333BRMNU69Lq93t8du/dwxI64Gl8i5p1WMU=
+ github.com/golang/protobuf v1.5.4 h1:i7eJL8qZTpSEXOPTxNKhASYpMn+8e5Q6AdndVa1dWek=
+ github.com/golang/protobuf v1.5.4/go.mod h1:lnTiLA8Wa4RWRcIUkrtSVa5nRhsEGBg48fD6rSs7xps=
+ github.com/google/go-cmp v0.7.0 h1:wk8382ETsv4JYUZwIsn6YpYiWiBsYLSJiTsyBybVuN8=
+ github.com/google/go-cmp v0.7.0/go.mod h1:pXiqmnSA92OHEEa9HXL2W4E7lf9JzCmGVUdgjX3N/iU=
+ github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=
+ github.com/google/uuid v1.6.0/go.mod h1:TIyPZe4MgqvfeYDBFedMoGGpEw/LqOeaOT+nhxU+yHo=
+ github.com/gorilla/websocket v1.5.3 h1:saDtZ6Pbx/0u+bgYQ3q96pZgCzfhKXGPqt7kZ72aNNg=
+ github.com/gorilla/websocket v1.5.3/go.mod h1:YR8l580nyteQvAITg2hZ9XVh4b55+EU/adAjf1fMHhE=
++github.com/redis/go-redis/v9 v9.16.0 h1:OotgqgLSRCmzfqChbQyG1PHC3tLNR89DG4jdOERSEP4=
++github.com/redis/go-redis/v9 v9.16.0/go.mod h1:u410H11HMLoB+TP67dz8rL9s6QW2j76l0//kSOd3370=
+ go.opentelemetry.io/auto/sdk v1.1.0 h1:cH53jehLUN6UFLY71z+NDOiNJqDdPRaXzTel0sJySYA=
+ go.opentelemetry.io/auto/sdk v1.1.0/go.mod h1:3wSPjt5PWp2RhlCcmmOial7AvC4DQqZb7a7wCow3W8A=
+ go.opentelemetry.io/otel v1.37.0 h1:9zhNfelUvx0KBfu/gb+ZgeAfAgtWrfHJZcAqFC228wQ=
+ go.opentelemetry.io/otel v1.37.0/go.mod h1:ehE/umFRLnuLa/vSccNq9oS1ErUlkkK71gMcN34UG8I=
+ go.opentelemetry.io/otel/metric v1.37.0 h1:mvwbQS5m0tbmqML4NqK+e3aDiO02vsf/WgbsdpcPoZE=
+ go.opentelemetry.io/otel/metric v1.37.0/go.mod h1:04wGrZurHYKOc+RKeye86GwKiTb9FKm1WHtO+4EVr2E=
+ go.opentelemetry.io/otel/sdk v1.37.0 h1:ItB0QUqnjesGRvNcmAcU0LyvkVyGJ2xftD29bWdDvKI=
+ go.opentelemetry.io/otel/sdk v1.37.0/go.mod h1:VredYzxUvuo2q3WRcDnKDjbdvmO0sCzOvVAiY+yUkAg=
+ go.opentelemetry.io/otel/sdk/metric v1.37.0 h1:90lI228XrB9jCMuSdA0673aubgRobVZFhbjxHHspCPc=
+ go.opentelemetry.io/otel/sdk/metric v1.37.0/go.mod h1:cNen4ZWfiD37l5NhS+Keb5RXVWZWpRE+9WyVCpbo5ps=
+diff --git a/internal/config/config.go b/internal/config/config.go
+index f836a2e..aa5b178 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -7,31 +7,37 @@ import (
+ 
+ 	"gopkg.in/yaml.v3"
+ )
+ 
+ // Config contains the shared service configuration.
+ type Config struct {
+ 	HTTPAddr string `yaml:"http_addr"`
+ 	Gateway  struct {
+ 		GRPCAddr string `yaml:"grpc_addr"`
+ 	} `yaml:"gateway"`
++	Message struct {
++		GRPCAddr string `yaml:"grpc_addr"`
++	} `yaml:"message"`
+ }
+ 
+ // Load reads and validates configuration from path.
+ func Load(path string) (Config, error) {
+ 	data, err := os.ReadFile(path)
+ 	if err != nil {
+ 		return Config{}, fmt.Errorf("read config: %w", err)
+ 	}
+ 
+ 	var c Config
+ 	if err := yaml.Unmarshal(data, &c); err != nil {
+ 		return Config{}, fmt.Errorf("parse config: %w", err)
+ 	}
+ 	if strings.TrimSpace(c.Gateway.GRPCAddr) == "" {
+ 		return Config{}, fmt.Errorf("gateway.grpc_addr is required")
+ 	}
++	if strings.TrimSpace(c.Message.GRPCAddr) == "" {
++		return Config{}, fmt.Errorf("message.grpc_addr is required")
++	}
+ 	if strings.TrimSpace(c.HTTPAddr) == "" {
+ 		return Config{}, fmt.Errorf("http_addr is required")
+ 	}
+ 	return c, nil
+ }
+diff --git a/internal/config/config_test.go b/internal/config/config_test.go
+index f052713..6155b18 100644
+--- a/internal/config/config_test.go
++++ b/internal/config/config_test.go
+@@ -4,10 +4,17 @@ import (
+ 	"strings"
+ 	"testing"
+ )
+ 
+ func TestLoadRejectsMissingRequiredAddress(t *testing.T) {
+ 	_, err := Load("testdata/missing-gateway-address.yaml")
+ 	if err == nil || !strings.Contains(err.Error(), "gateway.grpc_addr") {
+ 		t.Fatalf("Load() error = %v, want gateway.grpc_addr validation error", err)
+ 	}
+ }
++
++func TestLoadRejectsMissingMessageGRPCAddress(t *testing.T) {
++	_, err := Load("testdata/missing-message-address.yaml")
++	if err == nil || !strings.Contains(err.Error(), "message.grpc_addr") {
++		t.Fatalf("Load() error = %v, want message.grpc_addr validation error", err)
++	}
++}
+diff --git a/internal/config/testdata/missing-message-address.yaml b/internal/config/testdata/missing-message-address.yaml
+new file mode 100644
+index 0000000..eede6f3
+--- /dev/null
++++ b/internal/config/testdata/missing-message-address.yaml
+@@ -0,0 +1,4 @@
++http_addr: ":8080"
++gateway:
++  grpc_addr: ":9090"
++message: {}
+diff --git a/internal/gateway/connection.go b/internal/gateway/connection.go
+index 70b128a..005db24 100644
+--- a/internal/gateway/connection.go
++++ b/internal/gateway/connection.go
+@@ -36,30 +36,32 @@ type realClock struct{}
+ 
+ func (realClock) Now() time.Time { return time.Now() }
+ 
+ type FrameHandler func(context.Context, ws.Frame) error
+ 
+ type ConnectionOptions struct {
+ 	OutboundCapacity int
+ 	MaxContentBytes  int
+ 	Clock            Clock
+ 	OnFrame          FrameHandler
++	OnUnregistered   func(last bool)
+ }
+ 
+ // Connection owns an individual WebSocket's queues and I/O lifetime.
+ type Connection struct {
+ 	id               string
+ 	wire             Wire
+ 	outbound         chan ws.MessageFrame
+ 	clock            Clock
+ 	maxContentBytes  int
+ 	onFrame          FrameHandler
++	onUnregistered   func(last bool)
+ 	lastActiveUnixNs atomic.Int64
+ 	closed           atomic.Bool
+ 	closeOnce        sync.Once
+ 	done             chan struct{}
+ 	wireCloseDone    chan struct{}
+ 	runOnce          sync.Once
+ 	runDone          chan struct{}
+ }
+ 
+ func NewConnection(id string, wire Wire, outboundCapacity int, clock Clock) *Connection {
+@@ -80,28 +82,35 @@ func NewConnectionWithOptions(id string, wire Wire, options ConnectionOptions) *
+ 	if options.Clock == nil {
+ 		options.Clock = realClock{}
+ 	}
+ 	connection := &Connection{
+ 		id:              id,
+ 		wire:            wire,
+ 		outbound:        make(chan ws.MessageFrame, options.OutboundCapacity),
+ 		clock:           options.Clock,
+ 		maxContentBytes: options.MaxContentBytes,
+ 		onFrame:         options.OnFrame,
++		onUnregistered:  options.OnUnregistered,
+ 		done:            make(chan struct{}),
+ 		wireCloseDone:   make(chan struct{}),
+ 		runDone:         make(chan struct{}),
+ 	}
+ 	connection.Touch()
+ 	return connection
+ }
+ 
++func (c *Connection) unregistered(last bool) {
++	if c.onUnregistered != nil {
++		c.onUnregistered(last)
++	}
++}
++
+ func (c *Connection) ID() string            { return c.id }
+ func (c *Connection) IsClosed() bool        { return c.closed.Load() }
+ func (c *Connection) LastActive() time.Time { return time.Unix(0, c.lastActiveUnixNs.Load()) }
+ func (c *Connection) Touch()                { c.lastActiveUnixNs.Store(c.clock.Now().UnixNano()) }
+ 
+ // Enqueue never waits for a network writer. It closes an overloaded connection
+ // and returns ErrSlowConsumer when its bounded queue has no capacity.
+ func (c *Connection) Enqueue(frame ws.MessageFrame) error {
+ 	if c.IsClosed() {
+ 		return ErrConnectionClosed
+diff --git a/internal/gateway/handler.go b/internal/gateway/handler.go
+index 6a9271f..8a75948 100644
+--- a/internal/gateway/handler.go
++++ b/internal/gateway/handler.go
+@@ -1,60 +1,77 @@
+ package gateway
+ 
+ import (
+ 	"context"
+ 	"crypto/rand"
+ 	"encoding/hex"
+ 	"net/http"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"time"
+ 
+ 	"github.com/gorilla/websocket"
+ 
++	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/auth"
++	"goim/internal/presence"
++	transportws "goim/internal/transport/ws"
+ )
+ 
+ const (
+ 	defaultOutboundCapacity = 64
+ 	defaultContentLimit     = 64 * 1024
+ 	defaultIdleTimeout      = 60 * time.Second
++	defaultMessageTimeout   = 3 * time.Second
++	defaultPresenceTTL      = 30 * time.Second
+ )
+ 
+ // HandlerOptions controls per-client resource limits and the heartbeat policy.
+ type HandlerOptions struct {
+ 	OutboundCapacity  int
+ 	MaxContentBytes   int
+ 	IdleTimeout       time.Duration
+ 	HeartbeatInterval time.Duration
+ 	Clock             Clock
+ 	CheckOrigin       func(*http.Request) bool
++	MessageClient     imv1.MessageServiceClient
++	MessageTimeout    time.Duration
++	Presence          presence.Repository
++	GatewayID         string
++	PresenceTTL       time.Duration
+ }
+ 
+ // NewHandler builds the authenticated WebSocket endpoint. It uses the same
+ // TokenVerifier and numeric principal convention as the HTTP API.
+ func NewHandler(manager *Manager, verifier auth.TokenVerifier, options HandlerOptions) http.Handler {
+ 	if manager == nil {
+ 		manager = NewManager()
+ 	}
+ 	if options.OutboundCapacity < 1 {
+ 		options.OutboundCapacity = defaultOutboundCapacity
+ 	}
+ 	if options.MaxContentBytes < 1 {
+ 		options.MaxContentBytes = defaultContentLimit
+ 	}
+ 	if options.IdleTimeout < 1 {
+ 		options.IdleTimeout = defaultIdleTimeout
+ 	}
+ 	if options.Clock == nil {
+ 		options.Clock = realClock{}
+ 	}
++	if options.MessageTimeout <= 0 {
++		options.MessageTimeout = defaultMessageTimeout
++	}
++	if options.PresenceTTL <= 0 {
++		options.PresenceTTL = defaultPresenceTTL
++	}
+ 	return &handler{
+ 		manager:  manager,
+ 		verifier: verifier,
+ 		options:  options,
+ 		upgrader: websocket.Upgrader{CheckOrigin: options.CheckOrigin},
+ 	}
+ }
+ 
+ type handler struct {
+ 	manager  *Manager
+@@ -70,43 +87,124 @@ func (h *handler) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
+ 		return
+ 	}
+ 	if !websocket.IsWebSocketUpgrade(request) {
+ 		http.Error(writer, "websocket upgrade required", http.StatusUpgradeRequired)
+ 		return
+ 	}
+ 	websocketConnection, err := h.upgrader.Upgrade(writer, request, nil)
+ 	if err != nil {
+ 		return
+ 	}
+-	connection := NewConnectionWithOptions(newConnectionID(), &gorillaWire{connection: websocketConnection}, ConnectionOptions{
++	var connection *Connection
++	userIDText := strconv.FormatUint(userID, 10)
++	presenceLifecycle := newPresenceLifecycle(h.options.Presence, userIDText, h.options.GatewayID)
++	connection = NewConnectionWithOptions(newConnectionID(), &gorillaWire{connection: websocketConnection}, ConnectionOptions{
+ 		OutboundCapacity: h.options.OutboundCapacity,
+ 		MaxContentBytes:  h.options.MaxContentBytes,
+ 		Clock:            h.options.Clock,
++		OnFrame: func(ctx context.Context, frame transportws.Frame) error {
++			return h.handleFrame(ctx, userID, connection, frame)
++		},
++		OnUnregistered: presenceLifecycle.Cleanup,
+ 	})
+ 	if err := h.manager.Register(userID, connection); err != nil {
+ 		_ = websocketConnection.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseInternalServerErr, "gateway registration failed"), time.Now().Add(time.Second))
+ 		_ = websocketConnection.Close()
+ 		return
+ 	}
+ 	defer h.manager.UnregisterConnection(userID, connection)
+-
+ 	ctx, cancel := context.WithCancel(request.Context())
+ 	defer cancel()
++	if h.options.Presence != nil {
++		if err := h.options.Presence.Set(ctx, userIDText, h.options.GatewayID, h.options.PresenceTTL); err != nil {
++			presenceLifecycle.Complete(false)
++			connection.Close(NormalCloseCode, "presence registration failed")
++			return
++		}
++		presenceLifecycle.Complete(true)
++	} else {
++		presenceLifecycle.Complete(false)
++	}
+ 	monitorDone := make(chan struct{})
+ 	monitor := NewHeartbeatMonitor(h.options.Clock, h.options.IdleTimeout)
+ 	go func() {
+ 		defer close(monitorDone)
+ 		monitor.Run(ctx, connection, h.options.HeartbeatInterval)
+ 	}()
++	presenceDone := make(chan struct{})
++	go func() {
++		defer close(presenceDone)
++		presence.NewHeartbeat(h.options.Presence, userIDText, h.options.GatewayID, h.options.PresenceTTL).Run(ctx)
++	}()
+ 	connection.Run(ctx)
+ 	cancel()
+ 	<-monitorDone
++	<-presenceDone
++}
++
++type presenceLifecycle struct {
++	repository presence.Repository
++	userID     string
++	gatewayID  string
++	ready      chan struct{}
++	registered bool
++}
++
++func newPresenceLifecycle(repository presence.Repository, userID, gatewayID string) *presenceLifecycle {
++	return &presenceLifecycle{repository: repository, userID: userID, gatewayID: gatewayID, ready: make(chan struct{})}
++}
++
++func (l *presenceLifecycle) Complete(registered bool) {
++	l.registered = registered
++	close(l.ready)
++}
++
++func (l *presenceLifecycle) Cleanup(last bool) {
++	if !last {
++		return
++	}
++	<-l.ready
++	if !l.registered {
++		return
++	}
++	cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Second)
++	defer cancel()
++	_ = l.repository.DeleteIfOwned(cleanupCtx, l.userID, l.gatewayID)
++}
++
++func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Connection, frame transportws.Frame) error {
++	if frame.Type == transportws.TypePing {
++		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypePong})
++	}
++	if frame.Type != transportws.TypeSend {
++		return nil
++	}
++	if h.options.MessageClient == nil {
++		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
++	}
++	rpcCtx, cancel := context.WithTimeout(ctx, h.options.MessageTimeout)
++	defer cancel()
++	response, err := h.options.MessageClient.SendMessage(rpcCtx, &imv1.SendMessageRequest{
++		SenderId:        userID,
++		ClientMessageId: frame.ClientMessageID,
++		ConversationId:  frame.ConversationID,
++		Content:         frame.Content,
++	})
++	if err != nil {
++		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
++	}
++	return connection.Enqueue(transportws.MessageFrame{
++		Type:            transportws.TypeACK,
++		ClientMessageID: frame.ClientMessageID,
++		MessageID:       response.GetMessageId(),
++		Sequence:        response.GetSequence(),
++	})
+ }
+ 
+ func (h *handler) userID(request *http.Request) (uint64, bool) {
+ 	if h.verifier == nil {
+ 		return 0, false
+ 	}
+ 	parts := strings.Fields(request.Header.Get("Authorization"))
+ 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+ 		return 0, false
+ 	}
+diff --git a/internal/gateway/handler_test.go b/internal/gateway/handler_test.go
+index e06950e..f611e56 100644
+--- a/internal/gateway/handler_test.go
++++ b/internal/gateway/handler_test.go
+@@ -1,27 +1,173 @@
+ package gateway
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"net/url"
+ 	"strings"
++	"sync"
+ 	"testing"
+ 	"time"
+ 
+ 	"github.com/gorilla/websocket"
++	"google.golang.org/grpc"
+ 
++	imv1 "goim/api/proto/im/v1"
+ 	"goim/internal/auth"
+ 	transportws "goim/internal/transport/ws"
+ )
+ 
++func TestHandlerDeletesPresenceAfterLastLocalConnectionCloses(t *testing.T) {
++	manager := NewManager()
++	tokens := auth.NewTokenManager("test-secret", time.Hour)
++	token, err := tokens.Issue(7)
++	if err != nil {
++		t.Fatalf("Issue() error = %v", err)
++	}
++	presence := &presenceObserver{deleteCalls: make(chan struct{}, 2)}
++	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{
++		CheckOrigin: func(*http.Request) bool { return true },
++		Presence:    presence,
++		GatewayID:   "gateway-1",
++	}))
++	defer server.Close()
++
++	first := dialGateway(t, server.URL, token)
++	second := dialGateway(t, server.URL, token)
++	waitFor(t, time.Second, func() bool { return presence.SetCalls() == 2 })
++	if err := first.Close(); err != nil {
++		t.Fatalf("first.Close() error = %v", err)
++	}
++	select {
++	case <-presence.deleteCalls:
++		t.Fatal("first local connection deleted the shared presence route")
++	case <-time.After(100 * time.Millisecond):
++	}
++	if err := second.Close(); err != nil {
++		t.Fatalf("second.Close() error = %v", err)
++	}
++	select {
++	case <-presence.deleteCalls:
++	case <-time.After(time.Second):
++		t.Fatal("last local connection did not delete presence")
++	}
++}
++
++type presenceObserver struct {
++	mu          sync.Mutex
++	setCalls    int
++	deleteCalls chan struct{}
++}
++
++func (p *presenceObserver) Set(context.Context, string, string, time.Duration) error {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	p.setCalls++
++	return nil
++}
++
++func (*presenceObserver) Get(context.Context, string) (string, bool, error) { return "", false, nil }
++
++func (p *presenceObserver) DeleteIfOwned(context.Context, string, string) error {
++	p.deleteCalls <- struct{}{}
++	return nil
++}
++
++func (p *presenceObserver) SetCalls() int {
++	p.mu.Lock()
++	defer p.mu.Unlock()
++	return p.setCalls
++}
++
++func waitFor(t *testing.T, timeout time.Duration, condition func() bool) {
++	t.Helper()
++	deadline := time.Now().Add(timeout)
++	for !condition() {
++		if time.Now().After(deadline) {
++			t.Fatal("condition was not met before timeout")
++		}
++		time.Sleep(time.Millisecond)
++	}
++}
++
++func TestSendFrameWritesACKFromMessageService(t *testing.T) {
++	manager := NewManager()
++	tokens := auth.NewTokenManager("test-secret", time.Hour)
++	token, err := tokens.Issue(7)
++	if err != nil {
++		t.Fatalf("Issue() error = %v", err)
++	}
++	messages := &fakeMessageClient{response: &imv1.SendMessageResponse{MessageId: 101, Sequence: 7}}
++	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{
++		CheckOrigin:   func(*http.Request) bool { return true },
++		MessageClient: messages,
++	}))
++	defer server.Close()
++
++	conn := dialGateway(t, server.URL, token)
++	defer conn.Close()
++	if err := conn.WriteJSON(transportws.Frame{Type: transportws.TypeSend, ClientMessageID: "c-1", ConversationID: 9, Content: "hi"}); err != nil {
++		t.Fatalf("WriteJSON() error = %v", err)
++	}
++	var frame transportws.MessageFrame
++	if err := conn.ReadJSON(&frame); err != nil {
++		t.Fatalf("ReadJSON() error = %v", err)
++	}
++	if frame.Type != transportws.TypeACK || frame.ClientMessageID != "c-1" || frame.MessageID != 101 || frame.Sequence != 7 {
++		t.Fatalf("frame = %#v, want ACK c-1 101 7", frame)
++	}
++	request := messages.request
++	if request == nil || request.GetSenderId() != 7 || request.GetClientMessageId() != "c-1" || request.GetConversationId() != 9 || request.GetContent() != "hi" {
++		t.Fatalf("SendMessage() request = %#v", request)
++	}
++}
++
++func TestSendFrameWritesRetryableErrorWhenMessageServiceFails(t *testing.T) {
++	tokens := auth.NewTokenManager("test-secret", time.Hour)
++	token, err := tokens.Issue(7)
++	if err != nil {
++		t.Fatalf("Issue() error = %v", err)
++	}
++	server := httptest.NewServer(NewHandler(NewManager(), tokens, HandlerOptions{
++		CheckOrigin:   func(*http.Request) bool { return true },
++		MessageClient: &fakeMessageClient{err: context.DeadlineExceeded},
++	}))
++	defer server.Close()
++
++	conn := dialGateway(t, server.URL, token)
++	defer conn.Close()
++	if err := conn.WriteJSON(transportws.Frame{Type: transportws.TypeSend, ClientMessageID: "c-1", ConversationID: 9, Content: "hi"}); err != nil {
++		t.Fatalf("WriteJSON() error = %v", err)
++	}
++	var frame transportws.MessageFrame
++	if err := conn.ReadJSON(&frame); err != nil {
++		t.Fatalf("ReadJSON() error = %v", err)
++	}
++	if frame.Type != transportws.TypeError || !frame.Retryable || frame.ClientMessageID != "c-1" {
++		t.Fatalf("frame = %#v, want retryable ERROR for c-1", frame)
++	}
++}
++
++type fakeMessageClient struct {
++	response *imv1.SendMessageResponse
++	err      error
++	request  *imv1.SendMessageRequest
++}
++
++func (f *fakeMessageClient) SendMessage(_ context.Context, request *imv1.SendMessageRequest, _ ...grpc.CallOption) (*imv1.SendMessageResponse, error) {
++	f.request = request
++	return f.response, f.err
++}
++
+ func TestHandlerAuthenticatesUpgradeAndDeliversMessage(t *testing.T) {
+ 	manager := NewManager()
+ 	tokens := auth.NewTokenManager("test-secret", time.Hour)
+ 	token, err := tokens.Issue(7)
+ 	if err != nil {
+ 		t.Fatalf("Issue() error = %v", err)
+ 	}
+ 	server := httptest.NewServer(NewHandler(manager, tokens, HandlerOptions{CheckOrigin: func(*http.Request) bool { return true }}))
+ 	defer server.Close()
+ 
+diff --git a/internal/gateway/manager.go b/internal/gateway/manager.go
+index 5114780..1824ec5 100644
+--- a/internal/gateway/manager.go
++++ b/internal/gateway/manager.go
+@@ -14,62 +14,86 @@ var (
+ 	ErrNotConnected      = errors.New("user is not connected")
+ 	ErrAlreadyConnected  = errors.New("connection is already registered")
+ 	ErrInvalidConnection = errors.New("invalid connection")
+ 
+ 	slowConsumerDisconnects atomic.Uint64
+ )
+ 
+ type shard struct {
+ 	mu    sync.RWMutex
+ 	conns map[uint64]map[string]*Connection
++	gates map[uint64]*userGate
+ }
+ 
++type userGate struct{ token chan struct{} }
++
+ // Manager stores live connections. Users are independently locked by one of 64
+ // shards, so a hot user cannot serialize delivery for every other connected user.
+ type Manager struct {
+ 	shards [managerShardCount]shard
+ }
+ 
+ func NewManager() *Manager {
+ 	manager := &Manager{}
+ 	for index := range manager.shards {
+ 		manager.shards[index].conns = make(map[uint64]map[string]*Connection)
++		manager.shards[index].gates = make(map[uint64]*userGate)
+ 	}
+ 	return manager
+ }
+ 
+ func (m *Manager) Register(userID uint64, conn *Connection) error {
+ 	if userID == 0 || conn == nil || conn.ID() == "" {
+ 		return ErrInvalidConnection
+ 	}
+-	shard := m.shardFor(userID)
+-	shard.mu.Lock()
+-	defer shard.mu.Unlock()
+-	connections := shard.conns[userID]
+-	if connections == nil {
+-		connections = make(map[string]*Connection)
+-		shard.conns[userID] = connections
+-	}
+-	if _, exists := connections[conn.ID()]; exists {
+-		return ErrAlreadyConnected
++	for {
++		gate := m.gateFor(userID)
++		<-gate.token
++		shard := m.shardFor(userID)
++		shard.mu.Lock()
++		if shard.gates[userID] != gate {
++			shard.mu.Unlock()
++			gate.token <- struct{}{}
++			continue
++		}
++		connections := shard.conns[userID]
++		if connections == nil {
++			connections = make(map[string]*Connection)
++			shard.conns[userID] = connections
++		}
++		if _, exists := connections[conn.ID()]; exists {
++			shard.mu.Unlock()
++			gate.token <- struct{}{}
++			return ErrAlreadyConnected
++		}
++		connections[conn.ID()] = conn
++		shard.mu.Unlock()
++		gate.token <- struct{}{}
++		return nil
+ 	}
+-	connections[conn.ID()] = conn
+-	return nil
+ }
+ 
+ // UnregisterConnection removes conn only if it is still the connection mapped
+ // to its ID. Use it for lifecycle cleanup: a stale connection must not remove a
+ // newer connection that reuses its ID.
+ func (m *Manager) UnregisterConnection(userID uint64, conn *Connection) {
+ 	m.unregisterIfSame(userID, conn)
+ }
+ 
++// UnregisterConnectionAndIsLast removes conn only if it is still registered
++// and reports whether that removal left no local connections for userID.
++// Lifecycle users use this to avoid removing shared user-level state while a
++// second WebSocket for the same user remains routable through this Gateway.
++func (m *Manager) UnregisterConnectionAndIsLast(userID uint64, conn *Connection) bool {
++	return m.unregisterIfSame(userID, conn)
++}
++
+ // Deliver enqueues a frame for every live connection for userID without waiting
+ // for any connection's network writer. A full queue disconnects only that client.
+ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
+ 	connections := m.connectionsFor(userID)
+ 	if len(connections) == 0 {
+ 		return ErrNotConnected
+ 	}
+ 	delivered := false
+ 	for _, conn := range connections {
+ 		if err := conn.Enqueue(frame); err == nil {
+@@ -81,43 +105,92 @@ func (m *Manager) Deliver(userID uint64, frame ws.MessageFrame) error {
+ 		m.unregisterIfSame(userID, conn)
+ 	}
+ 	if !delivered {
+ 		return ErrNotConnected
+ 	}
+ 	return nil
+ }
+ 
+ // unregisterIfSame prevents a stale delivery snapshot from deleting a newer
+ // connection that was registered with the same connection ID.
+-func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) {
++func (m *Manager) unregisterIfSame(userID uint64, conn *Connection) bool {
+ 	if userID == 0 || conn == nil || conn.ID() == "" {
+-		return
+-	}
+-	shard := m.shardFor(userID)
+-	shard.mu.Lock()
+-	defer shard.mu.Unlock()
+-	connections := shard.conns[userID]
+-	if connections == nil || connections[conn.ID()] != conn {
+-		return
++		return false
+ 	}
+-	delete(connections, conn.ID())
+-	if len(connections) == 0 {
+-		delete(shard.conns, userID)
++	for {
++		gate := m.gateFor(userID)
++		<-gate.token
++		shard := m.shardFor(userID)
++		shard.mu.Lock()
++		if shard.gates[userID] != gate {
++			shard.mu.Unlock()
++			gate.token <- struct{}{}
++			continue
++		}
++		connections := shard.conns[userID]
++		if connections == nil || connections[conn.ID()] != conn {
++			shard.mu.Unlock()
++			gate.token <- struct{}{}
++			return false
++		}
++		delete(connections, conn.ID())
++		last := len(connections) == 0
++		if last {
++			delete(shard.conns, userID)
++		}
++		shard.mu.Unlock()
++		if last {
++			go func() {
++				conn.unregistered(true)
++				m.releaseFinalGate(userID, gate)
++			}()
++			return true
++		}
++		gate.token <- struct{}{}
++		go conn.unregistered(false)
++		return false
+ 	}
+ }
+ 
+ // SlowConsumerDisconnectsTotal is the gateway_slow_consumer_disconnects_total
+ // counter. The Prometheus collector is added in the observability task.
+ func SlowConsumerDisconnectsTotal() uint64 { return slowConsumerDisconnects.Load() }
+ 
+ func (m *Manager) shardFor(userID uint64) *shard { return &m.shards[userID%managerShardCount] }
+ 
++// gateFor serializes a user's registration with final connection cleanup.
++func (m *Manager) gateFor(userID uint64) *userGate {
++	shard := m.shardFor(userID)
++	shard.mu.Lock()
++	defer shard.mu.Unlock()
++	gate := shard.gates[userID]
++	if gate == nil {
++		gate = &userGate{token: make(chan struct{}, 1)}
++		gate.token <- struct{}{}
++		shard.gates[userID] = gate
++	}
++	return gate
++}
++
++// releaseFinalGate retires exactly the generation whose final cleanup just
++// completed. A waiter holding that retired gate retries through gateFor, while
++// new users get a fresh gate; neither can race an old route deletion.
++func (m *Manager) releaseFinalGate(userID uint64, gate *userGate) {
++	shard := m.shardFor(userID)
++	shard.mu.Lock()
++	if shard.gates[userID] == gate && len(shard.conns[userID]) == 0 {
++		delete(shard.gates, userID)
++	}
++	shard.mu.Unlock()
++	gate.token <- struct{}{}
++}
++
+ func (m *Manager) connectionsFor(userID uint64) []*Connection {
+ 	shard := m.shardFor(userID)
+ 	shard.mu.RLock()
+ 	defer shard.mu.RUnlock()
+ 	connections := shard.conns[userID]
+ 	if len(connections) == 0 {
+ 		return nil
+ 	}
+ 	result := make([]*Connection, 0, len(connections))
+ 	for _, conn := range connections {
+diff --git a/internal/gateway/manager_test.go b/internal/gateway/manager_test.go
+index ee2e66f..26eafce 100644
+--- a/internal/gateway/manager_test.go
++++ b/internal/gateway/manager_test.go
+@@ -72,20 +72,127 @@ func TestDeliverDisconnectsOnlySlowConsumerWithoutBlocking(t *testing.T) {
+ 		t.Fatalf("slow close code = %d, want %d", code, SlowConsumerCloseCode)
+ 	}
+ 	if got := SlowConsumerDisconnectsTotal(); got == 0 {
+ 		t.Fatal("gateway_slow_consumer_disconnects_total was not incremented")
+ 	}
+ 	if got := len(fast.outbound); got != 1 {
+ 		t.Fatalf("fast outbound queue length = %d, want 1", got)
+ 	}
+ }
+ 
++func TestSlowConsumerEvictionCleansPresenceAfterFinalConnection(t *testing.T) {
++	manager := NewManager()
++	observer := &presenceObserver{deleteCalls: make(chan struct{}, 1)}
++	slowWire := newBlockingCloseWire()
++	connection := NewConnectionWithOptions("slow", slowWire, ConnectionOptions{
++		OutboundCapacity: 1,
++		Clock:            realClock{},
++		OnUnregistered: func(last bool) {
++			if last {
++				_ = observer.DeleteIfOwned(context.Background(), "7", "gateway-1")
++			}
++		},
++	})
++	if err := manager.Register(7, connection); err != nil {
++		t.Fatalf("Register() error = %v", err)
++	}
++	if err := connection.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
++		t.Fatalf("Enqueue() error = %v", err)
++	}
++
++	err := manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 2})
++	if !errors.Is(err, ErrNotConnected) {
++		t.Fatalf("Deliver() error = %v, want ErrNotConnected", err)
++	}
++	select {
++	case <-observer.deleteCalls:
++	case <-time.After(time.Second):
++		t.Fatal("slow final connection did not clean Presence")
++	}
++	close(slowWire.releaseClose)
++	select {
++	case <-slowWire.closed:
++	case <-time.After(time.Second):
++		t.Fatal("slow connection close did not finish")
++	}
++}
++
++func TestSlowConsumerCleanupDoesNotBlockDeliver(t *testing.T) {
++	manager := NewManager()
++	cleanupStarted := make(chan struct{})
++	releaseCleanup := make(chan struct{})
++	connection := NewConnectionWithOptions("slow", newTestWire(), ConnectionOptions{
++		OutboundCapacity: 1,
++		Clock:            realClock{},
++		OnUnregistered: func(last bool) {
++			if !last {
++				return
++			}
++			close(cleanupStarted)
++			<-releaseCleanup
++		},
++	})
++	if err := manager.Register(7, connection); err != nil {
++		t.Fatalf("Register() error = %v", err)
++	}
++	if err := connection.Enqueue(ws.MessageFrame{Type: ws.TypeMessage, MessageID: 1}); err != nil {
++		t.Fatalf("Enqueue() error = %v", err)
++	}
++
++	done := make(chan error, 1)
++	go func() { done <- manager.Deliver(7, ws.MessageFrame{Type: ws.TypeMessage, MessageID: 2}) }()
++	select {
++	case <-cleanupStarted:
++	case <-time.After(time.Second):
++		t.Fatal("final cleanup did not start")
++	}
++	select {
++	case err := <-done:
++		if !errors.Is(err, ErrNotConnected) {
++			t.Fatalf("Deliver() error = %v, want ErrNotConnected", err)
++		}
++	case <-time.After(100 * time.Millisecond):
++		close(releaseCleanup)
++		t.Fatal("Deliver() blocked on final connection cleanup")
++	}
++	close(releaseCleanup)
++}
++
++func TestManagerReclaimsGateAfterFinalCleanup(t *testing.T) {
++	manager := NewManager()
++	cleanupDone := make(chan struct{})
++	connection := NewConnectionWithOptions("connection-1", newTestWire(), ConnectionOptions{
++		OutboundCapacity: 1,
++		Clock:            realClock{},
++		OnUnregistered: func(last bool) {
++			if last {
++				close(cleanupDone)
++			}
++		},
++	})
++	if err := manager.Register(7, connection); err != nil {
++		t.Fatalf("Register() error = %v", err)
++	}
++	manager.UnregisterConnection(7, connection)
++	select {
++	case <-cleanupDone:
++	case <-time.After(time.Second):
++		t.Fatal("final cleanup did not finish")
++	}
++	waitFor(t, time.Second, func() bool {
++		shard := manager.shardFor(7)
++		shard.mu.RLock()
++		defer shard.mu.RUnlock()
++		return len(shard.gates) == 0
++	})
++}
++
+ func TestPublicLifecycleUnregisterDoesNotRemoveReplacementConnection(t *testing.T) {
+ 	manager := NewManager()
+ 	oldConnection := NewConnection("connection-1", newTestWire(), 1, realClock{})
+ 	if err := manager.Register(7, oldConnection); err != nil {
+ 		t.Fatalf("Register(old) error = %v", err)
+ 	}
+ 	snapshot := manager.connectionsFor(7)
+ 	manager.UnregisterConnection(7, oldConnection)
+ 	replacement := NewConnection("connection-1", newTestWire(), 1, realClock{})
+ 	if err := manager.Register(7, replacement); err != nil {
+diff --git a/internal/message/client.go b/internal/message/client.go
+new file mode 100644
+index 0000000..868776b
+--- /dev/null
++++ b/internal/message/client.go
+@@ -0,0 +1,18 @@
++package message
++
++import (
++	"context"
++
++	imv1 "goim/api/proto/im/v1"
++	"google.golang.org/grpc"
++	"google.golang.org/grpc/credentials/insecure"
++)
++
++// DialMessageService connects a Gateway to the Message unary service.
++func DialMessageService(ctx context.Context, address string) (*grpc.ClientConn, imv1.MessageServiceClient, error) {
++	connection, err := grpc.NewClient(address, grpc.WithTransportCredentials(insecure.NewCredentials()))
++	if err != nil {
++		return nil, nil, err
++	}
++	return connection, imv1.NewMessageServiceClient(connection), nil
++}
+diff --git a/internal/presence/heartbeat.go b/internal/presence/heartbeat.go
+new file mode 100644
+index 0000000..b819a89
+--- /dev/null
++++ b/internal/presence/heartbeat.go
+@@ -0,0 +1,38 @@
++package presence
++
++import (
++	"context"
++	"time"
++)
++
++// Heartbeat renews a live connection's presence before its route expires.
++type Heartbeat struct {
++	repository Repository
++	userID     string
++	gatewayID  string
++	ttl        time.Duration
++}
++
++func NewHeartbeat(repository Repository, userID, gatewayID string, ttl time.Duration) *Heartbeat {
++	return &Heartbeat{repository: repository, userID: userID, gatewayID: gatewayID, ttl: ttl}
++}
++
++func (h *Heartbeat) Run(ctx context.Context) {
++	if h == nil || h.repository == nil || h.ttl <= 0 {
++		return
++	}
++	interval := h.ttl / 3
++	if interval <= 0 {
++		interval = time.Nanosecond
++	}
++	ticker := time.NewTicker(interval)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case <-ticker.C:
++			_ = h.repository.Set(ctx, h.userID, h.gatewayID, h.ttl)
++		}
++	}
++}
+diff --git a/internal/presence/repository.go b/internal/presence/repository.go
+new file mode 100644
+index 0000000..d16f6dc
+--- /dev/null
++++ b/internal/presence/repository.go
+@@ -0,0 +1,116 @@
++// Package presence maintains TTL-bound user-to-Gateway routes.
++package presence
++
++import (
++	"context"
++	"sync"
++	"time"
++
++	"github.com/redis/go-redis/v9"
++)
++
++const keyPrefix = "goim:presence:user:"
++
++// Repository stores the Gateway that currently owns a user's WebSocket route.
++type Repository interface {
++	Set(ctx context.Context, userID, gatewayID string, ttl time.Duration) error
++	Get(ctx context.Context, userID string) (gatewayID string, ok bool, err error)
++	DeleteIfOwned(ctx context.Context, userID, gatewayID string) error
++}
++
++type Store interface {
++	Set(context.Context, string, string, time.Duration) error
++	Get(context.Context, string) (string, bool, error)
++	DeleteIfValue(context.Context, string, string) error
++}
++
++type repository struct{ store Store }
++
++func NewRepository(store Store) Repository { return &repository{store: store} }
++
++func (r *repository) Set(ctx context.Context, userID, gatewayID string, ttl time.Duration) error {
++	return r.store.Set(ctx, presenceKey(userID), gatewayID, ttl)
++}
++
++func (r *repository) Get(ctx context.Context, userID string) (string, bool, error) {
++	return r.store.Get(ctx, presenceKey(userID))
++}
++
++func (r *repository) DeleteIfOwned(ctx context.Context, userID, gatewayID string) error {
++	return r.store.DeleteIfValue(ctx, presenceKey(userID), gatewayID)
++}
++
++func presenceKey(userID string) string { return keyPrefix + userID }
++
++// RedisStore is the production Store implementation. Its delete script makes
++// cleanup conditional, preventing an old connection from removing a new route.
++type RedisStore struct{ client redis.UniversalClient }
++
++func NewRedisStore(client redis.UniversalClient) *RedisStore { return &RedisStore{client: client} }
++
++func (s *RedisStore) Set(ctx context.Context, key, value string, ttl time.Duration) error {
++	return s.client.Set(ctx, key, value, ttl).Err()
++}
++
++func (s *RedisStore) Get(ctx context.Context, key string) (string, bool, error) {
++	value, err := s.client.Get(ctx, key).Result()
++	if err == redis.Nil {
++		return "", false, nil
++	}
++	return value, err == nil, err
++}
++
++var deleteIfValueScript = redis.NewScript(`
++if redis.call("GET", KEYS[1]) == ARGV[1] then
++  return redis.call("DEL", KEYS[1])
++end
++return 0`)
++
++func (s *RedisStore) DeleteIfValue(ctx context.Context, key, value string) error {
++	return deleteIfValueScript.Run(ctx, s.client, []string{key}, value).Err()
++}
++
++// MemoryStore is a deterministic Store for unit tests and local wiring tests.
++type MemoryStore struct {
++	mu      sync.Mutex
++	entries map[string]memoryEntry
++}
++
++type memoryEntry struct {
++	value     string
++	expiresAt time.Time
++}
++
++func NewMemoryStore() *MemoryStore { return &MemoryStore{entries: make(map[string]memoryEntry)} }
++
++func (s *MemoryStore) Set(_ context.Context, key, value string, ttl time.Duration) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.entries[key] = memoryEntry{value: value, expiresAt: time.Now().Add(ttl)}
++	return nil
++}
++
++func (s *MemoryStore) Get(_ context.Context, key string) (string, bool, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	entry, ok := s.entries[key]
++	if !ok || time.Now().After(entry.expiresAt) {
++		delete(s.entries, key)
++		return "", false, nil
++	}
++	return entry.value, true, nil
++}
++
++func (s *MemoryStore) DeleteIfValue(_ context.Context, key, value string) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	entry, ok := s.entries[key]
++	if ok && time.Now().After(entry.expiresAt) {
++		delete(s.entries, key)
++		return nil
++	}
++	if ok && entry.value == value {
++		delete(s.entries, key)
++	}
++	return nil
++}
+diff --git a/internal/presence/repository_test.go b/internal/presence/repository_test.go
+new file mode 100644
+index 0000000..6c9877c
+--- /dev/null
++++ b/internal/presence/repository_test.go
+@@ -0,0 +1,70 @@
++package presence
++
++import (
++	"context"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestPresenceDeleteIfOwnedPreservesNewerGateway(t *testing.T) {
++	repository := NewRepository(NewMemoryStore())
++	ctx := context.Background()
++	if err := repository.Set(ctx, "7", "gateway-old", time.Minute); err != nil {
++		t.Fatalf("Set(old) error = %v", err)
++	}
++	if err := repository.Set(ctx, "7", "gateway-new", time.Minute); err != nil {
++		t.Fatalf("Set(new) error = %v", err)
++	}
++	if err := repository.DeleteIfOwned(ctx, "7", "gateway-old"); err != nil {
++		t.Fatalf("DeleteIfOwned() error = %v", err)
++	}
++	gatewayID, ok, err := repository.Get(ctx, "7")
++	if err != nil {
++		t.Fatalf("Get() error = %v", err)
++	}
++	if !ok || gatewayID != "gateway-new" {
++		t.Fatalf("Get() = (%q, %t), want (gateway-new, true)", gatewayID, ok)
++	}
++}
++
++func TestPresenceHeartbeatRenewsAtOneThirdTTL(t *testing.T) {
++	repository := &countingRepository{}
++	ctx, cancel := context.WithCancel(context.Background())
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		NewHeartbeat(repository, "7", "gateway-1", 30*time.Millisecond).Run(ctx)
++	}()
++	deadline := time.After(200 * time.Millisecond)
++	for repository.Calls() < 1 {
++		select {
++		case <-deadline:
++			t.Fatal("heartbeat did not renew presence")
++		case <-time.After(time.Millisecond):
++		}
++	}
++	cancel()
++	<-done
++}
++
++type countingRepository struct {
++	mu       sync.Mutex
++	setCalls int
++}
++
++func (r *countingRepository) Set(context.Context, string, string, time.Duration) error {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	r.setCalls++
++	return nil
++}
++
++func (r *countingRepository) Calls() int {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	return r.setCalls
++}
++
++func (*countingRepository) Get(context.Context, string) (string, bool, error)   { return "", false, nil }
++func (*countingRepository) DeleteIfOwned(context.Context, string, string) error { return nil }
+diff --git a/internal/transport/ws/frame.go b/internal/transport/ws/frame.go
+index ea6714a..450aef3 100644
+--- a/internal/transport/ws/frame.go
++++ b/internal/transport/ws/frame.go
+@@ -3,29 +3,33 @@ package ws
+ 
+ // FrameType identifies the operation requested by a client or emitted by a gateway.
+ type FrameType string
+ 
+ const (
+ 	TypeSend    FrameType = "SEND"
+ 	TypePing    FrameType = "PING"
+ 	TypeSync    FrameType = "SYNC"
+ 	TypePong    FrameType = "PONG"
+ 	TypeMessage FrameType = "MESSAGE"
++	TypeACK     FrameType = "ACK"
++	TypeError   FrameType = "ERROR"
+ )
+ 
+ // Frame is a client-originated JSON frame.
+ type Frame struct {
+ 	Type            FrameType `json:"type"`
+ 	ClientMessageID string    `json:"client_message_id,omitempty"`
+ 	ConversationID  uint64    `json:"conversation_id,omitempty"`
+ 	Content         string    `json:"content,omitempty"`
+ 	AfterSequence   uint64    `json:"after_sequence,omitempty"`
+ }
+ 
+ // MessageFrame is a server-originated message delivery frame.
+ type MessageFrame struct {
+-	Type           FrameType `json:"type"`
+-	ConversationID uint64    `json:"conversation_id,omitempty"`
+-	MessageID      uint64    `json:"message_id"`
+-	Sequence       uint64    `json:"sequence,omitempty"`
+-	Content        string    `json:"content,omitempty"`
++	Type            FrameType `json:"type"`
++	ClientMessageID string    `json:"client_message_id,omitempty"`
++	ConversationID  uint64    `json:"conversation_id,omitempty"`
++	MessageID       uint64    `json:"message_id"`
++	Sequence        uint64    `json:"sequence,omitempty"`
++	Content         string    `json:"content,omitempty"`
++	Retryable       bool      `json:"retryable,omitempty"`
+ }

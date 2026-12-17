@@ -1,0 +1,3 @@
+./publisher.go
+./repository.go
+./publisher_test.go

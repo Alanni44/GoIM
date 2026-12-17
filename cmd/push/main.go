@@ -20,6 +20,7 @@ import (
 	"goim/internal/observability"
 	"goim/internal/presence"
 	"goim/internal/push"
+	"goim/internal/rpcsecurity"
 	"goim/internal/worker"
 )
 
@@ -46,8 +47,22 @@ func run(service string) {
 	}
 	reader := kafka.NewReader(kafka.ReaderConfig{Brokers: strings.Split(brokers, ","), Topic: "im.message.created", GroupID: "goim-push"})
 	defer reader.Close()
+	rpcCredentials, err := rpcsecurity.LoadEnvironment().ClientCredentials()
+	if err != nil {
+		log.Fatalf("configure RPC security: %v", err)
+	}
+	dlqTopic := os.Getenv("GOIM_PUSH_DLQ_TOPIC")
+	if dlqTopic == "" {
+		dlqTopic = "im.message.created.dlq"
+	}
+	dlqWriter := &kafka.Writer{
+		Addr: kafka.TCP(strings.Split(brokers, ",")...), Topic: dlqTopic,
+		RequiredAcks: kafka.RequireAll, Async: false,
+		WriteTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second,
+	}
+	defer dlqWriter.Close()
 	metrics := observability.NewMetrics()
-	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{}, 3*time.Second, metrics))
+	consumer := push.NewConsumer(push.NewKafkaReader(reader), push.NewService(presence.NewRepository(presence.NewRedisStore(redisClient)), push.GRPCDialer{Credentials: rpcCredentials}, 3*time.Second, metrics), push.NewKafkaDeadLetterSink(dlqWriter))
 	workerErrors := make(chan error, 1)
 	go func() { workerErrors <- consumer.Run(ctx) }()
 	brokerAddresses := strings.Split(brokers, ",")

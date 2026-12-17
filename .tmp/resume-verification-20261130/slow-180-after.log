@@ -1,0 +1,2 @@
+starting slow
+slow_receiver {"ack_latency":{"p50_ms":19.4074,"p95_ms":29.3135,"p99_ms":65.8306},"body_bytes":60000,"burst_messages":90,"burst_window_seconds":61,"elapsed_seconds":81.8660424,"healthy_delivered":180,"messages":180,"passed":true,"slow_disconnect_counter_delta":1,"slow_socket_receive_buffer_bytes":1024}

@@ -42,6 +42,15 @@ type Conversation struct {
 	CreatedAt   time.Time
 }
 
+type Summary struct {
+	ID               uint64 `json:"id"`
+	Type             Type   `json:"type"`
+	MaxSequence      uint64 `json:"max_sequence"`
+	LastReadSequence uint64 `json:"last_read_sequence"`
+	PeerID           uint64 `json:"peer_id,omitempty"`
+	PeerName         string `json:"peer_name,omitempty"`
+}
+
 type MemberReadState struct {
 	UserID           uint64
 	LastReadSequence uint64
@@ -64,11 +73,12 @@ type Message struct {
 
 // Repository is the persistence contract used by Service.
 type Repository interface {
+	ListUserConversations(context.Context, uint64) ([]Summary, error)
 	FindOrCreateDirect(ctx context.Context, directKey string, userID, peerID uint64) (Conversation, error)
 	CreateGroup(ctx context.Context, ownerID uint64, memberIDs []uint64) (Conversation, error)
 	Conversation(ctx context.Context, conversationID uint64) (Conversation, error)
 	MemberRole(ctx context.Context, conversationID, userID uint64) (Role, error)
-	AddMember(ctx context.Context, conversationID, userID uint64, role Role) error
+	MemberHistoryBoundary(ctx context.Context, conversationID, userID uint64) (uint64, error)
 	ListMessages(ctx context.Context, conversationID, after uint64, limit int) ([]Message, error)
 	UpdateLastReadSequence(ctx context.Context, conversationID, userID, sequence uint64) (uint64, error)
 	ReadState(ctx context.Context, conversationID uint64) (ReadState, error)
@@ -80,6 +90,10 @@ type Service struct {
 
 func NewService(repository Repository) *Service {
 	return &Service{repository: repository}
+}
+
+func (s *Service) ListUserConversations(ctx context.Context, userID uint64) ([]Summary, error) {
+	return s.repository.ListUserConversations(ctx, userID)
 }
 
 func (s *Service) CreateDirect(ctx context.Context, userID, peerID uint64) (Conversation, error) {
@@ -101,30 +115,39 @@ func (s *Service) CreateGroup(ctx context.Context, ownerID uint64, memberIDs []u
 }
 
 func (s *Service) AddMember(ctx context.Context, actorID, conversationID, userID uint64) error {
+	_, err := s.InviteMember(ctx, actorID, conversationID, userID)
+	return err
+}
+
+func (s *Service) InviteMember(ctx context.Context, actorID, conversationID, userID uint64) (Admission, error) {
 	if actorID == 0 || conversationID == 0 || userID == 0 {
-		return ErrInvalidMember
+		return Admission{}, ErrInvalidMember
 	}
 	role, err := s.repository.MemberRole(ctx, conversationID, actorID)
 	if err != nil {
 		if errors.Is(err, ErrNotMember) || errors.Is(err, ErrConversationNotFound) {
-			return ErrNotGroupAdmin
+			return Admission{}, ErrNotGroupAdmin
 		}
-		return err
+		return Admission{}, err
 	}
 	if role != RoleAdmin {
-		return ErrNotGroupAdmin
+		return Admission{}, ErrNotGroupAdmin
 	}
 	conversation, err := s.repository.Conversation(ctx, conversationID)
 	if err != nil {
 		if errors.Is(err, ErrConversationNotFound) {
-			return ErrNotGroupAdmin
+			return Admission{}, ErrNotGroupAdmin
 		}
-		return err
+		return Admission{}, err
 	}
 	if conversation.Type != TypeGroup {
-		return ErrNotGroup
+		return Admission{}, ErrNotGroup
 	}
-	return s.repository.AddMember(ctx, conversationID, userID, RoleMember)
+	r, ok := s.repository.(AdmissionRepository)
+	if !ok {
+		return Admission{}, ErrAdmissionsUnavailable
+	}
+	return r.AdmitMember(ctx, actorID, conversationID, userID)
 }
 
 func (s *Service) ListMessages(ctx context.Context, userID, conversationID, after uint64, limit int) ([]Message, error) {
@@ -138,6 +161,13 @@ func (s *Service) ListMessages(ctx context.Context, userID, conversationID, afte
 		return nil, err
 	}
 	limit = historyLimit(limit)
+	boundary, err := s.repository.MemberHistoryBoundary(ctx, conversationID, userID)
+	if err != nil {
+		return nil, err
+	}
+	if after < boundary {
+		after = boundary
+	}
 	messages, err := s.repository.ListMessages(ctx, conversationID, after, limit)
 	if err != nil {
 		return nil, err
@@ -207,6 +237,9 @@ func historyLimit(limit int) int {
 }
 
 func groupMembers(ownerID uint64, memberIDs []uint64) ([]uint64, error) {
+	if len(memberIDs) > MaxGroupMembers-1 {
+		return nil, ErrGroupFull
+	}
 	members := make([]uint64, 0, len(memberIDs))
 	seen := make(map[uint64]struct{}, len(memberIDs))
 	for _, memberID := range memberIDs {

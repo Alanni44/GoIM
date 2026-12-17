@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -34,7 +36,19 @@ func decodeAuthRequest(c *gin.Context, target any) bool {
 }
 
 type authHandler struct {
-	service *auth.Service
+	service    *auth.Service
+	protection *Protection
+}
+
+func (h *authHandler) protectAccount(c *gin.Context, action, email string) bool {
+	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Second)
+	defer cancel()
+	identity, err := h.service.AttemptIdentity(ctx, email)
+	if err != nil {
+		writeError(c, http.StatusServiceUnavailable, "unavailable", "authentication unavailable")
+		return false
+	}
+	return h.protection.account(c, action, identity)
 }
 
 type registerRequest struct {
@@ -48,6 +62,14 @@ func (h *authHandler) register(c *gin.Context) {
 	if !decodeAuthRequest(c, &request) {
 		return
 	}
+	if !h.protectAccount(c, "register", request.Email) {
+		return
+	}
+	release, ok := h.protection.acquirePassword(c)
+	if !ok {
+		return
+	}
+	defer release()
 	user, err := h.service.Register(c.Request.Context(), request.Email, request.Password, request.DisplayName)
 	if errors.Is(err, auth.ErrEmailAlreadyRegistered) {
 		writeError(c, http.StatusConflict, "email_already_registered", "email already registered")
@@ -72,6 +94,14 @@ func (h *authHandler) login(c *gin.Context) {
 	if !decodeAuthRequest(c, &request) {
 		return
 	}
+	if !h.protectAccount(c, "login", request.Email) {
+		return
+	}
+	release, ok := h.protection.acquirePassword(c)
+	if !ok {
+		return
+	}
+	defer release()
 	token, err := h.service.Login(c.Request.Context(), request.Email, request.Password)
 	if err != nil {
 		writeError(c, http.StatusUnauthorized, "invalid_credentials", "invalid email or password")

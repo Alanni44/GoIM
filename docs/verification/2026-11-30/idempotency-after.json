@@ -1,0 +1,17 @@
+{
+  "idempotency": {
+    "changed_content_permanent_error": true,
+    "identical_attempts": 20,
+    "passed": true,
+    "persisted_rows": 1,
+    "same_id_and_sequence": true
+  },
+  "metadata": {
+    "api": "http://127.0.0.1:18080",
+    "fixtures": "isolated database users; tokens signed with test deployment key; normal HTTP/WS/RPC paths and rate limits unchanged",
+    "gateway_receiver": "ws://127.0.0.1:18082",
+    "gateway_sender": "ws://127.0.0.1:18081",
+    "mode": "idempotency",
+    "started_utc": "2026-11-30T10:26:05.3146943Z"
+  }
+}

@@ -1,0 +1,4 @@
+starting slow
+slow_receiver {"ack_latency":{"p50_ms":21.7461,"p95_ms":42.0441,"p99_ms":57.8603},"body_bytes":60000,"elapsed_seconds":182.3124695,"healthy_delivered":90,"messages":90,"passed":false,"slow_disconnect_counter_delta":0,"slow_socket_receive_buffer_bytes":1024}
+failure {"error":"slow-client isolation not demonstrated under this workload","stage":"slow"}
+slow-client isolation not demonstrated under this workload

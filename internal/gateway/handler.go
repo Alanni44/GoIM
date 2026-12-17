@@ -16,14 +16,17 @@ import (
 	imv1 "goim/api/proto/im/v1"
 	"goim/internal/auth"
 	"goim/internal/conversation"
+	"goim/internal/message"
 	"goim/internal/observability"
 	"goim/internal/presence"
 	transportws "goim/internal/transport/ws"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
 	defaultOutboundCapacity = 64
-	defaultContentLimit     = 64 * 1024
+	defaultContentLimit     = message.MaxContentBytes
 	defaultIdleTimeout      = 60 * time.Second
 	defaultMessageTimeout   = 3 * time.Second
 	defaultPresenceTTL      = 30 * time.Second
@@ -306,7 +309,12 @@ func (h *handler) handleFrame(ctx context.Context, userID uint64, connection *Co
 	})
 	if err != nil {
 		h.options.Metrics.SendRejected()
-		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: true})
+		retryable := true
+		switch status.Code(err) {
+		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.AlreadyExists, codes.NotFound, codes.FailedPrecondition:
+			retryable = false
+		}
+		return connection.Enqueue(transportws.MessageFrame{Type: transportws.TypeError, ClientMessageID: frame.ClientMessageID, Retryable: retryable})
 	}
 	h.options.Metrics.SendAccepted()
 	return connection.Enqueue(transportws.MessageFrame{
